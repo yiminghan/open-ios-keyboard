@@ -1,14 +1,23 @@
 import KeyboardCore
 import UIKit
 
-/// The extension's entry point. It connects the three parts: `KeyboardEngine`
-/// decides what a key press does, `KeyboardView` draws keys and reports
-/// presses, and `textDocumentProxy` is the host app's text.
+/// The extension's entry point. It connects the parts: `KeyboardEngine`
+/// decides what a key press does, `Autocomplete` suggests words,
+/// `KeyboardView` and `SuggestionBar` draw them and report presses, and
+/// `textDocumentProxy` is the host app's text.
 final class KeyboardViewController: UIInputViewController {
     private let layout = KeyboardLayout.english
+    private static let userWordsKey = "userWords"
+
+    /// Nil until the word list has loaded.
+    private var autocomplete: Autocomplete?
+    /// What tapping the suggestion bar's prompt does.
+    private var userWordAction: Autocomplete.UserWordAction?
     private var engine = KeyboardEngine()
+    private let suggestionBar = SuggestionBar()
     private let keyboardView = KeyboardView()
-    private var heightConstraint: NSLayoutConstraint?
+    private var barHeightConstraint: NSLayoutConstraint?
+    private var keysHeightConstraint: NSLayoutConstraint?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -22,19 +31,41 @@ final class KeyboardViewController: UIInputViewController {
             for: .allTouchEvents
         )
 
+        loadAutocomplete()
+
+        suggestionBar.onSelect = { [weak self] suggestion in
+            self?.accept(suggestion)
+        }
+        suggestionBar.onPromptTap = { [weak self] in
+            self?.performUserWordAction()
+        }
+        #if DEBUG
+        // Marks a development build, so it can be told from an installed release.
+        suggestionBar.placeholder = "open ios keyboard"
+        #endif
+
+        suggestionBar.translatesAutoresizingMaskIntoConstraints = false
         keyboardView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(suggestionBar)
         view.addSubview(keyboardView)
-        let heightConstraint = keyboardView.heightAnchor.constraint(equalToConstant: keyboardHeight)
-        // Just below required, so it yields while the system is still sizing
+        let barHeightConstraint = suggestionBar.heightAnchor.constraint(equalToConstant: barHeight)
+        let keysHeightConstraint = keyboardView.heightAnchor.constraint(equalToConstant: keysHeight)
+        // Just below required, so they yield while the system is still sizing
         // the keyboard instead of logging a constraint conflict.
-        heightConstraint.priority = .required - 1
-        self.heightConstraint = heightConstraint
+        barHeightConstraint.priority = .required - 1
+        keysHeightConstraint.priority = .required - 1
+        self.barHeightConstraint = barHeightConstraint
+        self.keysHeightConstraint = keysHeightConstraint
         NSLayoutConstraint.activate([
+            suggestionBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            suggestionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            suggestionBar.topAnchor.constraint(equalTo: view.topAnchor),
             keyboardView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             keyboardView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            keyboardView.topAnchor.constraint(equalTo: view.topAnchor),
+            keyboardView.topAnchor.constraint(equalTo: suggestionBar.bottomAnchor),
             keyboardView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            heightConstraint,
+            barHeightConstraint,
+            keysHeightConstraint,
         ])
     }
 
@@ -45,7 +76,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        heightConstraint?.constant = keyboardHeight
+        barHeightConstraint?.constant = barHeight
+        keysHeightConstraint?.constant = keysHeight
         // `needsInputModeSwitchKey` is only reliable once the view is on screen.
         render()
     }
@@ -57,18 +89,56 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: -
 
-    private var keyboardHeight: CGFloat {
-        // Compact height means an iPhone in landscape.
-        let rowHeight: CGFloat = traitCollection.verticalSizeClass == .compact ? 40 : 54
+    /// Compact height means an iPhone in landscape.
+    private var isCompact: Bool {
+        traitCollection.verticalSizeClass == .compact
+    }
+
+    private var barHeight: CGFloat {
+        isCompact ? 36 : 44
+    }
+
+    private var keysHeight: CGFloat {
+        let rowHeight: CGFloat = isCompact ? 40 : 54
         return rowHeight * 4
     }
 
+    private var contextBefore: String {
+        textDocumentProxy.documentContextBeforeInput ?? ""
+    }
+
     private func handle(_ key: Key) {
-        let edits = engine.press(
-            key,
-            contextBefore: textDocumentProxy.documentContextBeforeInput ?? "",
-            at: ProcessInfo.processInfo.systemUptime
-        )
+        apply(engine.press(key, contextBefore: contextBefore, at: ProcessInfo.processInfo.systemUptime))
+    }
+
+    private func accept(_ suggestion: String) {
+        apply(engine.accept(suggestion: suggestion, contextBefore: contextBefore))
+    }
+
+    /// Reading the word list takes long enough to hold up the keyboard
+    /// appearing, so it happens off the main thread. Until it is done the bar
+    /// has nothing to offer.
+    private func loadAutocomplete() {
+        Task { [weak self] in
+            var autocomplete = await Task.detached(priority: .userInitiated) { Autocomplete.english }.value
+            // The extension's own defaults, which it can write to without full access.
+            autocomplete.userWords = UserDefaults.standard.stringArray(forKey: Self.userWordsKey) ?? []
+            self?.autocomplete = autocomplete
+            self?.render()
+        }
+    }
+
+    private func performUserWordAction() {
+        switch userWordAction {
+        case .add(let word): autocomplete?.addUserWord(word)
+        case .remove(let word): autocomplete?.removeUserWord(word)
+        case nil: return
+        }
+        UserDefaults.standard.set(autocomplete?.userWords ?? [], forKey: Self.userWordsKey)
+        render()
+    }
+
+    private func apply(_ edits: [TextEdit]) {
         for edit in edits {
             switch edit {
             case .insert(let text):
@@ -88,7 +158,7 @@ final class KeyboardViewController: UIInputViewController {
         case .allCharacters: .allCharacters
         default: .sentences
         }
-        engine.contextDidChange(textDocumentProxy.documentContextBeforeInput ?? "")
+        engine.contextDidChange(contextBefore)
         render()
     }
 
@@ -100,6 +170,17 @@ final class KeyboardViewController: UIInputViewController {
             returnKeyTitle: returnKeyType.title,
             returnKeyIsProminent: returnKeyType != .default
         )
+        // A field that turns autocorrection off, such as a username, does not
+        // want words suggested either.
+        let autocomplete = textDocumentProxy.autocorrectionType == .no ? nil : autocomplete
+        let context = contextBefore
+        suggestionBar.suggestions = autocomplete?.suggestions(for: context) ?? []
+        userWordAction = autocomplete?.userWordAction(for: context)
+        suggestionBar.prompt = switch userWordAction {
+        case .add(let word): "Add “\(word)”"
+        case .remove(let word): "Remove “\(word)”"
+        case nil: nil
+        }
     }
 }
 
