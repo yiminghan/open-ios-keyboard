@@ -9,6 +9,7 @@ import UIKit
 final class KeyboardViewController: UIInputViewController {
     private let layout = KeyboardLayout.english
     private static let userWordsKey = "userWords"
+    private let sharedDefaults = KeyboardSettings.sharedDefaults()
 
     /// Nil until the word list has loaded.
     private var autocomplete: Autocomplete?
@@ -36,6 +37,7 @@ final class KeyboardViewController: UIInputViewController {
         )
 
         loadAutocomplete()
+        observeSettingsChanges()
 
         suggestionBar.onSelect = { [weak self] suggestion in
             self?.accept(suggestion)
@@ -74,6 +76,15 @@ final class KeyboardViewController: UIInputViewController {
             barHeightConstraint,
             keysHeightConstraint,
         ])
+    }
+
+    deinit {
+        CFNotificationCenterRemoveObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            CFNotificationName(KeyboardSettings.didChangeNotificationName as CFString),
+            nil
+        )
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -146,8 +157,30 @@ final class KeyboardViewController: UIInputViewController {
             var autocomplete = await Task.detached(priority: .userInitiated) { Autocomplete.english }.value
             // The extension's own defaults, which it can write to without full access.
             autocomplete.userWords = UserDefaults.standard.stringArray(forKey: Self.userWordsKey) ?? []
-            self?.autocomplete = autocomplete
-            self?.render()
+            guard let self else { return }
+            autocomplete.autoCapitalizesWords = KeyboardSettings.load(from: self.sharedDefaults)
+                .allowsWordAutoCapitalization
+            self.autocomplete = autocomplete
+            self.render()
+        }
+    }
+
+    private func observeSettingsChanges() {
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            Self.settingsDidChangeCallback,
+            KeyboardSettings.didChangeNotificationName as CFString,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    private static let settingsDidChangeCallback: CFNotificationCallback = { _, observer, _, _, _ in
+        guard let observer else { return }
+        let controller = Unmanaged<KeyboardViewController>.fromOpaque(observer).takeUnretainedValue()
+        Task { @MainActor [weak controller] in
+            controller?.syncWithHost()
         }
     }
 
@@ -173,13 +206,20 @@ final class KeyboardViewController: UIInputViewController {
         render()
     }
 
-    /// Picks up the host text field's traits and the text around the cursor.
+    /// Picks up the host text field's traits, shared settings, and the text
+    /// around the cursor.
     private func syncWithHost() {
-        engine.autocapitalization = switch textDocumentProxy.autocapitalizationType {
-        case .some(.none): .none
-        case .words: .words
-        case .allCharacters: .allCharacters
-        default: .sentences
+        let settings = KeyboardSettings.load(from: sharedDefaults)
+        autocomplete?.autoCapitalizesWords = settings.allowsWordAutoCapitalization
+        engine.autocapitalization = if settings.allowsAutoShift {
+            switch textDocumentProxy.autocapitalizationType {
+            case .some(.none): .none
+            case .words: .words
+            case .allCharacters: .allCharacters
+            default: .sentences
+            }
+        } else {
+            .none
         }
         engine.contextDidChange(contextBefore)
         render()

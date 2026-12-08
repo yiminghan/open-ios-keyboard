@@ -90,6 +90,12 @@ public struct Autocomplete: Sendable {
         didSet { updateUserIndexes() }
     }
 
+    /// Whether autocorrect and suggestions may capitalize lowercase words to
+    /// match their listed spelling (such as "i" -> "I" or "monday" ->
+    /// "Monday"). When false, lowercase input stays lowercase unless the user
+    /// types a capital letter.
+    public var autoCapitalizesWords: Bool
+
     /// The key of each of `userWords`, in the same order.
     private var userKeys: [String]
     /// User words that contain an apostrophe, keyed without it.
@@ -97,7 +103,7 @@ public struct Autocomplete: Sendable {
 
     /// - Parameter words: The vocabulary, most common first. A word keeps the
     ///   capitals it is listed with, such as "I" or "Monday".
-    public init(words: [String], userWords: [String] = []) {
+    public init(words: [String], userWords: [String] = [], autoCapitalizesWords: Bool = true) {
         let entries = words.enumerated()
             .map { Entry(key: Self.key(for: $0.element), word: $0.element, rank: $0.offset) }
         self.entries = Index(entries)
@@ -111,6 +117,7 @@ public struct Autocomplete: Sendable {
             )
         })
         self.userWords = userWords
+        self.autoCapitalizesWords = autoCapitalizesWords
         userKeys = []
         userContractions = []
         updateUserIndexes()
@@ -122,7 +129,11 @@ public struct Autocomplete: Sendable {
         let typed = Self.partialWord(in: contextBefore)
         guard !typed.isEmpty else { return Lookup(suggestions: [], autocorrection: nil) }
         let corrections = corrections(for: typed, in: contextBefore)
-        let autocorrection = Self.resolvedAutocorrection(from: corrections, for: typed)
+        let autocorrection = Self.resolvedAutocorrection(
+            from: corrections,
+            for: typed,
+            preservesListedCapitals: autoCapitalizesWords
+        )
         let suggestions = limit > 0
             ? Self.buildSuggestions(
                 for: typed,
@@ -130,6 +141,7 @@ public struct Autocomplete: Sendable {
                 entries: entries,
                 userWords: userWords,
                 userKeys: userKeys,
+                preservesListedCapitals: autoCapitalizesWords,
                 limit: limit
             )
             : []
@@ -151,6 +163,7 @@ public struct Autocomplete: Sendable {
             entries: entries,
             userWords: userWords,
             userKeys: userKeys,
+            preservesListedCapitals: autoCapitalizesWords,
             limit: limit
         )
     }
@@ -161,13 +174,14 @@ public struct Autocomplete: Sendable {
         entries: Index,
         userWords: [String],
         userKeys: [String],
+        preservesListedCapitals: Bool,
         limit: Int
     ) -> [String] {
         let prefix = Self.key(for: typed)
 
         var suggestions: [String] = []
         func offer(_ match: String) {
-            let word = Self.matchingCase(of: typed, match)
+            let word = Self.matchingCase(of: typed, match, preservesListedCapitals: preservesListedCapitals)
             if !Self.isSame(word, as: typed), !suggestions.contains(word) {
                 suggestions.append(word)
             }
@@ -217,15 +231,20 @@ public struct Autocomplete: Sendable {
     public func autocorrection(for contextBefore: String) -> String? {
         let typed = Self.partialWord(in: contextBefore)
         let corrections = corrections(for: typed, in: contextBefore)
-        return Self.resolvedAutocorrection(from: corrections, for: typed)
+        return Self.resolvedAutocorrection(
+            from: corrections,
+            for: typed,
+            preservesListedCapitals: autoCapitalizesWords
+        )
     }
 
     private static func resolvedAutocorrection(
         from corrections: (words: [String], replaceTyped: Bool),
-        for typed: Substring
+        for typed: Substring,
+        preservesListedCapitals: Bool
     ) -> String? {
         guard corrections.replaceTyped, let replacement = corrections.words.first else { return nil }
-        let word = Self.matchingCase(of: typed, replacement)
+        let word = Self.matchingCase(of: typed, replacement, preservesListedCapitals: preservesListedCapitals)
         return Self.isSame(word, as: typed) ? nil : word
     }
 
@@ -341,17 +360,27 @@ public struct Autocomplete: Sendable {
 
     /// Makes a word follow how it is being typed: "Th" gives "The" and "TH"
     /// gives "THE".
-    private static func matchingCase(of typed: Substring, _ word: String) -> String {
-        guard let first = typed.first, first.isUppercase else { return word }
+    private static func matchingCase(
+        of typed: Substring,
+        _ word: String,
+        preservesListedCapitals: Bool = true
+    ) -> String {
+        guard let first = typed.first, first.isUppercase else {
+            if !preservesListedCapitals, !typed.contains(where: \.isUppercase) {
+                return word.lowercased()
+            }
+            return word
+        }
         if isAllCapitals(typed) {
             return word.uppercased()
         }
         // A word listed with a small first letter and capitals after it, such
         // as "iPhone", is written that way wherever it comes in a sentence.
-        if word.first?.isLowercase == true, word.contains(where: \.isUppercase) {
+        if preservesListedCapitals, word.first?.isLowercase == true, word.contains(where: \.isUppercase) {
             return word
         }
-        return word.prefix(1).uppercased() + word.dropFirst()
+        let tail = preservesListedCapitals ? Substring(word.dropFirst()) : Substring(word.dropFirst().lowercased())
+        return word.prefix(1).uppercased() + tail
     }
 
     /// Whether a word of more than one letter has all of them as capitals.
@@ -535,11 +564,13 @@ extension Autocomplete {
             // them, so it is left alone. So is one too rare for its length,
             // such as "Np", and one likelier to be the start of another word,
             // such as "Th".
-            let score = Cost.rarity(ofRank: plain.rank)
-            if !Self.isAllCapitals(plain.word),
-               listed.allSatisfy({ !Self.isSame(Self.matchingCase(of: typed, $0.word), as: typed) }),
-               score <= Cost.limit(forLength: key.count), score < unfinishedWordScore(for: key) {
-                return ([plain.word], true)
+            if autoCapitalizesWords {
+                let score = Cost.rarity(ofRank: plain.rank)
+                if !Self.isAllCapitals(plain.word),
+                   listed.allSatisfy({ !Self.isSame(Self.matchingCase(of: typed, $0.word), as: typed) }),
+                   score <= Cost.limit(forLength: key.count), score < unfinishedWordScore(for: key) {
+                    return ([plain.word], true)
+                }
             }
             // A word that is far more often the contraction it spells without
             // its apostrophe: "cant", but not "well" or "its".
