@@ -241,6 +241,45 @@ func leavesWordAsTyped(typed: String) {
     #expect(Autocomplete.english.autocorrection(for: "Iphone") == "iPhone")
 }
 
+@Test func skipsWordAutoCapitalizationWhenDisabled() {
+    var small = autocomplete
+    small.autoCapitalizesWords = false
+    #expect(small.autocorrection(for: "i") == nil)
+    #expect(small.autocorrection(for: "i'm") == nil)
+    #expect(small.autocorrection(for: "monday") == nil)
+    #expect(small.autocorrection(for: "im") == "i'm")
+    #expect(small.autocorrection(for: "Im") == "I'm")
+    #expect(small.suggestions(for: "mon") == ["monday", "money"])
+    #expect(small.suggestions(for: "Mon") == ["Monday", "Money"])
+    #expect(small.suggestions(for: "i") == ["i'm"])
+
+    var english = Autocomplete.english
+    english.autoCapitalizesWords = false
+    #expect(english.autocorrection(for: "i") == nil)
+    #expect(english.autocorrection(for: "i'm") == nil)
+    #expect(english.autocorrection(for: "monday") == nil)
+    #expect(english.autocorrection(for: "iphone") == nil)
+    #expect(english.autocorrection(for: "im") == "i'm")
+    #expect(english.autocorrection(for: "ive") == "i've")
+    #expect(english.autocorrection(for: "dont") == "don't")
+    #expect(english.autocorrection(for: "cant") == "can't")
+    #expect(english.autocorrection(for: "teh") == "the")
+    #expect(english.autocorrection(for: "thays") == "that's")
+    #expect(english.autocorrection(for: "Im") == "I'm")
+    #expect(english.autocorrection(for: "Thays") == "That's")
+    #expect(english.autocorrection(for: "THAYS") == "THAT'S")
+    #expect(english.suggestions(for: "i'") == ["i'm", "i've", "i'll"])
+    #expect(english.suggestions(for: "I'") == ["I'm", "I've", "I'll"])
+    #expect(!english.suggestions(for: "i").contains("I"))
+    #expect(english.suggestions(for: "iP").first == "iPhone")
+
+    for context in ["i", "im", "mon", "i'", "thays", "Im"] {
+        let result = english.lookup(for: context)
+        #expect(result.suggestions == english.suggestions(for: context))
+        #expect(result.autocorrection == english.autocorrection(for: context))
+    }
+}
+
 @Test func leavesDoubtfulCapitalsAsTyped() {
     // Listed all in capitals, but as often typed without them.
     #expect(Autocomplete.english.contains("OK"))

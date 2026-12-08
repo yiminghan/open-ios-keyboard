@@ -22,7 +22,9 @@ key a touch between two letters was meant for.
 ## What works
 
 - Letters, numbers and symbols pages
-- Shift, caps lock (double-tap shift) and auto-capitalization
+- Shift, caps lock (double-tap shift) and optional auto-capitalization (off by
+  default, with a separate setting in the host app to skip all automatic
+  capitalization including autocorrect casing)
 - Double-space to type a period
 - Suggestions that complete the word being typed, from the 50,000 most common
   English words (American spelling)
@@ -48,11 +50,13 @@ is nothing to suggest, so a development build is easy to tell apart.
 
 Open `OpenKeyboard.xcodeproj` in Xcode 16 or later and run the `OpenKeyboard`
 scheme. To run on a device, set your team under Signing & Capabilities for both
-targets and change the `org.openkeyboard` bundle identifiers to your own.
+targets and change the `org.openkeyboard` bundle identifiers and matching
+`group.org.openkeyboard.OpenKeyboard` App Group identifier to your own.
 
 Then turn the keyboard on: Settings > General > Keyboard > Keyboards >
-Add New Keyboard > OpenKeyboard. In any text field, hold the globe key and pick
-OpenKeyboard.
+Add New Keyboard > OpenKeyboard, and enable Allow Full Access so the keyboard
+extension can read settings from the host app. In any text field, hold the globe
+key and pick OpenKeyboard.
 
 ## Tests
 

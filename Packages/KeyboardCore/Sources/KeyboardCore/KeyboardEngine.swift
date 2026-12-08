@@ -29,7 +29,7 @@ public struct KeyboardEngine: Sendable {
     public private(set) var page: KeyboardPage = .letters
     public private(set) var shift: ShiftState = .off
 
-    public var autocapitalization: Autocapitalization = .sentences {
+    public var autocapitalization: Autocapitalization = .none {
         didSet {
             // Makes the next `contextDidChange` recompute shift under the new
             // mode even if the text is the same.

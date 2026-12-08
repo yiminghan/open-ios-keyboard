@@ -10,7 +10,8 @@ private struct Typist {
     /// What to offer the engine as the correction of each word, as typed.
     var corrections: [String: String] = [:]
 
-    init() {
+    init(autocapitalization: KeyboardEngine.Autocapitalization = .sentences) {
+        engine.autocapitalization = autocapitalization
         engine.contextDidChange("")
     }
 
@@ -59,6 +60,27 @@ private struct Typist {
             }
         }
     }
+}
+
+@Test func doesNotAutoCapitalizeByDefault() {
+    var engine = KeyboardEngine()
+    engine.contextDidChange("")
+    #expect(engine.autocapitalization == .none)
+    #expect(engine.shift == .off)
+
+    var typist = Typist(autocapitalization: KeyboardEngine().autocapitalization)
+    typist.type("hi. there")
+    typist.press(.return)
+    typist.type("again")
+    #expect(typist.text == "hi. there\nagain")
+    #expect(typist.engine.shift == .off)
+
+    // Manual shift still capitalizes one letter.
+    typist.press(.space, .shift)
+    #expect(typist.engine.shift == .on)
+    typist.type("ok")
+    #expect(typist.text == "hi. there\nagain Ok")
+    #expect(typist.engine.shift == .off)
 }
 
 @Test func capitalizesFirstLetterOnly() {
