@@ -21,30 +21,59 @@ enum LookupBenchmark {
 
         print(row("", "cases", "median", "95th", "slowest", ""))
 
-        // What the keyboard does after each key press: look for suggestions,
-        // then check whether the last word can be added or removed.
-        let keyPresses = passage.indices.map { String(passage[...$0]) }
-        print("\nTyping a passage, for each key press")
-        report("suggestions", keyPresses) { english.suggestions(for: $0).count }
-        report("add or remove check", keyPresses) { english.userWordAction(for: $0) == nil ? 0 : 1 }
-        report("both", keyPresses) {
-            english.suggestions(for: $0).count + (english.userWordAction(for: $0) == nil ? 0 : 1)
+        // What the keyboard does after each key press: look for suggestions
+        // and a correction, weigh the letters that could come next, then
+        // check whether the last word can be added or removed.
+        func everything(_ autocomplete: Autocomplete, _ context: String) -> Int {
+            let lookup = autocomplete.lookup(for: context)
+            return lookup.suggestions.count + (lookup.autocorrection == nil ? 0 : 1)
+                + autocomplete.nextCharacterWeights(for: context).count
+                + (autocomplete.userWordAction(for: context) == nil ? 0 : 1)
         }
+        func reportEach(_ keyPresses: [String]) {
+            report("suggestions", keyPresses) { english.suggestions(for: $0).count }
+            report("correction", keyPresses) { english.autocorrection(for: $0) == nil ? 0 : 1 }
+            report("next letter weights", keyPresses) { english.nextCharacterWeights(for: $0).count }
+            report("add or remove check", keyPresses) { english.userWordAction(for: $0) == nil ? 0 : 1 }
+            report("all of them", keyPresses) { everything(english, $0) }
+        }
+
+        print("\nTyping a passage, for each key press")
+        reportEach(passage.indices.map { String(passage[...$0]) })
+
+        // A word that is not known and starts nothing known is the most work,
+        // since every word a mistake or two away from it is looked up.
+        print("\nTyping the passage with mistakes in it, for each key press")
+        reportEach(mistypedPassage.indices.map { String(mistypedPassage[...$0]) })
 
         // Short prefixes match the most words, so they are the slowest lookups.
         let letters = "abcdefghijklmnopqrstuvwxyz".map(String.init)
+        let letterPairs = letters.flatMap { first in letters.map { first + $0 } }
         print("\nSuggestions for every short prefix")
         report("one letter", letters) { english.suggestions(for: $0).count }
-        report("two letters", letters.flatMap { first in letters.map { first + $0 } }) {
-            english.suggestions(for: $0).count
-        }
+        report("two letters", letterPairs) { english.suggestions(for: $0).count }
+        print("\nNext letter weights for every short prefix")
+        report("one letter", letters) { english.nextCharacterWeights(for: $0).count }
+        report("two letters", letterPairs) { english.nextCharacterWeights(for: $0).count }
+
+        // Words of each length that are a mistake or two away from a known
+        // one, and made-up ones that are near nothing.
+        print("\nCorrection of a whole word")
+        report("mistyped", mistypedWords) { english.autocorrection(for: $0) == nil ? 0 : 1 }
+        report("made up", madeUpWords(100)) { english.autocorrection(for: $0) == nil ? 0 : 1 }
 
         // The user's own words are checked one by one on each lookup.
-        print("\nSuggestions for one letter, with the user's own words")
+        print("\nEverything for one letter, with the user's own words")
         for count in [10, 100, 1_000] {
             var withUserWords = english
             withUserWords.userWords = madeUpWords(count)
-            report("\(count) words", letters) { withUserWords.suggestions(for: $0).count }
+            report("\(count) words", letters) { everything(withUserWords, $0) }
+        }
+        print("\nCorrection of a mistyped word, with the user's own words")
+        for count in [10, 100, 1_000] {
+            var withUserWords = english
+            withUserWords.userWords = madeUpWords(count)
+            report("\(count) words", mistypedWords) { withUserWords.autocorrection(for: $0) == nil ? 0 : 1 }
         }
     }
 
@@ -56,6 +85,23 @@ enum LookupBenchmark {
         anything. It's been a busy week and I haven't had time to cook, so I'll probably just \
         order something. Thanks again for helping with the move last weekend!
         """
+
+    /// The same text typed carelessly: letters swapped, missed, doubled and
+    /// hit on the key next door, and apostrophes left out.
+    static let mistypedPassage = """
+        Hey, are yuo stil comign over tomorow? Im thinkign we coudl get diner at thay new \
+        plsce near teh statoin, then mabye wathc somethign. Let me knwo waht time worls for you. \
+        Ive got a meetign untill five, but I shoudl be hoem by six. Dont wory abotu bringign \
+        anythign. Its been a busy wekk and I havent had tiem to cook, so Ill probabyl jsut \
+        order somethign. Thakns agian for helpign wiht the move last wekend!
+        """
+
+    static let mistypedWords = [
+        "teh", "abd", "yhe", "tht", "thay", "helo", "thsy", "gppd", "thays", "thsys", "thnks", "wierd",
+        "thayss", "thakns", "freind", "recieve", "becuase", "tomorow", "seperate", "tommorow", "definately",
+        "accomodate", "neccessary", "enviroment", "embarassing", "independant", "responsability",
+        "internationalizatoin",
+    ]
 
     /// Times `lookup` for each context and prints one row about them.
     static func report(_ label: String, _ contexts: [String], _ lookup: (String) -> Int) {

@@ -7,9 +7,9 @@ public enum TextEdit: Equatable, Sendable {
 }
 
 /// The typing rules: shift, page switching, auto-capitalization, the
-/// double-space period and accepting a suggested word. It knows nothing about
-/// UIKit. Key presses go in with the text before the cursor, and the edits to
-/// make come out.
+/// double-space period, accepting a suggested word, and making and undoing
+/// automatic corrections. It knows nothing about UIKit. Key presses go in with
+/// the text before the cursor, and the edits to make come out.
 public struct KeyboardEngine: Sendable {
     public enum ShiftState: Sendable {
         case off
@@ -44,6 +44,20 @@ public struct KeyboardEngine: Sendable {
     private var knownContext: String?
     /// Whether the text ends in the space that came with a suggestion.
     private var spaceFollowsSuggestion = false
+    /// The correction the text ends in, while backspace can still undo it.
+    private var lastCorrection: Correction?
+    /// A word the user took back a correction of. It is not corrected again
+    /// while the cursor stays at the end of it.
+    private var keptWord: String?
+
+    /// A word that was replaced as it was finished.
+    private struct Correction: Sendable {
+        /// The word as typed.
+        var original: String
+        /// What replaced it, with the text that finished the word, such as a
+        /// space.
+        var replacement: String
+    }
 
     public init() {}
 
@@ -53,11 +67,39 @@ public struct KeyboardEngine: Sendable {
     ///   - contextBefore: The text before the cursor, as far back as the host
     ///     app provides it.
     ///   - time: When the press happened, on any monotonic clock.
-    public mutating func press(_ key: Key, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
+    ///   - autocorrection: What to replace the word before the cursor with if
+    ///     this press finishes it, as a space, a return or punctuation does.
+    ///     Backspace straight afterwards puts the word back as it was typed.
+    public mutating func press(
+        _ key: Key,
+        contextBefore: String,
+        at time: TimeInterval,
+        autocorrection: String? = nil
+    ) -> [TextEdit] {
         let isDoubleTap = lastPress.map { $0.key == key && time - $0.time <= doubleTapInterval } ?? false
         lastPress = (key, time)
 
         var edits: [TextEdit] = []
+        var correction: Correction?
+        // Finishes the word before the cursor, correcting it if it should be.
+        // Return sends its newline in a separate edit, because UIKit only
+        // treats a lone "\n" insert as the submit action in single-line fields.
+        func finishWord(with text: String, separateTerminator: Bool = false) {
+            let typed = Autocomplete.partialWord(in: contextBefore)
+            if let autocorrection, !typed.isEmpty, autocorrection != typed,
+               !isAutocorrectionSuppressed(for: contextBefore) {
+                let replacement = Correction(original: String(typed), replacement: autocorrection + text)
+                if separateTerminator {
+                    edits = Self.replacing(typed, with: autocorrection) + [.insert(text)]
+                } else {
+                    edits = Self.replacing(typed, with: replacement.replacement)
+                }
+                correction = replacement
+            } else {
+                edits = [.insert(text)]
+            }
+        }
+
         switch key {
         case .character(let character):
             let isUppercase = page == .letters && shift != .off
@@ -66,6 +108,8 @@ public struct KeyboardEngine: Sendable {
                 // The user did not type that space, so "word " becomes
                 // "word." rather than "word .".
                 edits = [.deleteBackward, .insert(text)]
+            } else if Self.punctuationFinishingWord.contains(character) {
+                finishWord(with: text)
             } else {
                 edits = [.insert(text)]
             }
@@ -79,16 +123,23 @@ public struct KeyboardEngine: Sendable {
                 // A third space is a plain space, not another period.
                 lastPress = nil
             } else {
-                edits = [.insert(" ")]
+                finishWord(with: " ")
             }
             page = .letters
 
         case .return:
-            edits = [.insert("\n")]
+            finishWord(with: "\n", separateTerminator: true)
             page = .letters
 
         case .backspace:
-            edits = [.deleteBackward]
+            if let lastCorrection, contextBefore.hasSuffix(lastCorrection.replacement) {
+                // Takes the correction back rather than deleting one
+                // character, and leaves the word alone from here on.
+                edits = Self.replacing(lastCorrection.replacement, with: lastCorrection.original)
+                keptWord = lastCorrection.original
+            } else {
+                edits = [.deleteBackward]
+            }
 
         case .shift:
             if isDoubleTap, shift != .locked {
@@ -106,6 +157,7 @@ public struct KeyboardEngine: Sendable {
 
         if !edits.isEmpty {
             didEdit(edits, after: contextBefore)
+            lastCorrection = correction
         }
         return edits
     }
@@ -113,15 +165,28 @@ public struct KeyboardEngine: Sendable {
     /// Replaces the word being typed with `suggestion` followed by a space,
     /// and returns the edits to apply, in order.
     public mutating func accept(suggestion: String, contextBefore: String) -> [TextEdit] {
-        let typed = Autocomplete.partialWord(in: contextBefore)
-        // Only what differs is retyped: "hel" needs just "lo " to be "hello ".
-        let kept = zip(typed, suggestion).prefix { $0 == $1 }.count
-        let edits = Array(repeating: TextEdit.deleteBackward, count: typed.count - kept)
-            + [.insert(suggestion.dropFirst(kept) + " ")]
+        let edits = Self.replacing(Autocomplete.partialWord(in: contextBefore), with: suggestion + " ")
         lastPress = nil
         didEdit(edits, after: contextBefore)
         spaceFollowsSuggestion = true
         return edits
+    }
+
+    /// Finishes the word being typed with a space, leaving it exactly as
+    /// typed whatever correction was on offer, and returns the edits to
+    /// apply, in order.
+    public mutating func keepTypedWord(contextBefore: String) -> [TextEdit] {
+        let edits = [TextEdit.insert(" ")]
+        lastPress = nil
+        didEdit(edits, after: contextBefore)
+        spaceFollowsSuggestion = true
+        return edits
+    }
+
+    /// Whether the word the cursor is at the end of should be left as typed
+    /// because the user has just taken back a correction of it.
+    public func isAutocorrectionSuppressed(for contextBefore: String) -> Bool {
+        keptWord.map { Autocomplete.partialWord(in: contextBefore) == $0 } ?? false
     }
 
     /// Call when the text or cursor may have changed for a reason other than a
@@ -133,15 +198,24 @@ public struct KeyboardEngine: Sendable {
         guard contextBefore != knownContext else { return }
         knownContext = contextBefore
         lastPress = nil
-        spaceFollowsSuggestion = false
+        didMoveOn(to: contextBefore)
         updateAutomaticShift(for: contextBefore)
     }
 
     private mutating func didEdit(_ edits: [TextEdit], after contextBefore: String) {
         let context = Self.applying(edits, to: contextBefore)
         knownContext = context
-        spaceFollowsSuggestion = false
+        didMoveOn(to: context)
         updateAutomaticShift(for: context)
+    }
+
+    /// Forgets what was only true of the text as it was.
+    private mutating func didMoveOn(to context: String) {
+        spaceFollowsSuggestion = false
+        lastCorrection = nil
+        if !isAutocorrectionSuppressed(for: context) {
+            keptWord = nil
+        }
     }
 
     private mutating func updateAutomaticShift(for context: String) {
@@ -178,6 +252,14 @@ public struct KeyboardEngine: Sendable {
         return previous.isLetter || previous.isNumber || closingPunctuation.contains(previous)
     }
 
+    /// The edits that turn `old`, which the text ends in, into `new`. Only
+    /// what differs is retyped: "hel" needs just "lo " to be "hello ".
+    private static func replacing(_ old: some StringProtocol, with new: String) -> [TextEdit] {
+        let kept = zip(old, new).prefix { $0 == $1 }.count
+        let edits = Array(repeating: TextEdit.deleteBackward, count: old.count - kept)
+        return kept < new.count ? edits + [.insert(String(new.dropFirst(kept)))] : edits
+    }
+
     private static func applying(_ edits: [TextEdit], to context: String) -> String {
         var context = context
         for edit in edits {
@@ -195,4 +277,7 @@ public struct KeyboardEngine: Sendable {
     private static let closingPunctuation: Set<Character> = ["\"", "'", ")", "]", "}", "”", "’"]
     /// Punctuation that belongs right after a word, with no space between.
     private static let punctuationJoiningWord: Set<String> = [".", ",", "?", "!", ":", ";"]
+    /// Punctuation that finishes the word before it and triggers any pending
+    /// autocorrection, including closing quotes and brackets.
+    private static let punctuationFinishingWord: Set<String> = punctuationJoiningWord.union([")", "]", "}", "\""])
 }
