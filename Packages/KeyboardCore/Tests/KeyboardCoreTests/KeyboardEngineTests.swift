@@ -7,6 +7,8 @@ private struct Typist {
     var engine = KeyboardEngine()
     var text = ""
     var time = 0.0
+    /// What to offer the engine as the correction of each word, as typed.
+    var corrections: [String: String] = [:]
 
     init() {
         engine.contextDidChange("")
@@ -37,8 +39,16 @@ private struct Typist {
         apply(engine.accept(suggestion: suggestion, contextBefore: text))
     }
 
+    mutating func keepTypedWord() {
+        time += 1
+        apply(engine.keepTypedWord(contextBefore: text))
+    }
+
     private mutating func apply(_ key: Key) {
-        apply(engine.press(key, contextBefore: text, at: time))
+        // The correction is offered on every press. It is for the engine to
+        // decide when to make it.
+        let autocorrection = corrections[String(Autocomplete.partialWord(in: text))]
+        apply(engine.press(key, contextBefore: text, at: time, autocorrection: autocorrection))
     }
 
     private mutating func apply(_ edits: [TextEdit]) {
@@ -207,4 +217,220 @@ private struct Typist {
 ])
 func sentenceCapitalization(context: String, expected: Bool) {
     #expect(KeyboardEngine.shouldCapitalize(after: context, mode: .sentences) == expected)
+}
+
+// MARK: - Autocorrection
+
+private func correctingTypist() -> Typist {
+    var typist = Typist()
+    typist.corrections = ["thays": "that's", "Thays": "That's", "teh": "the", "helo": "hello", "i": "I"]
+    return typist
+}
+
+@Test func spaceCorrectsFinishedWord() {
+    var typist = correctingTypist()
+    typist.type("so thays")
+    #expect(typist.text == "So thays")
+    typist.press(.space)
+    #expect(typist.text == "So that's ")
+    typist.type("teh helo i ")
+    #expect(typist.text == "So that's the hello I ")
+}
+
+@Test func correctionRetypesOnlyWhatDiffers() {
+    var engine = KeyboardEngine()
+    #expect(engine.press(.space, contextBefore: "so thays", at: 1, autocorrection: "that's")
+        == [.deleteBackward, .deleteBackward, .insert("t's ")])
+    #expect(engine.press(.space, contextBefore: "helo", at: 2, autocorrection: "hello")
+        == [.deleteBackward, .insert("lo ")])
+    // Return sends "\n" in its own insert so UIKit submits single-line fields.
+    #expect(engine.press(.return, contextBefore: "i", at: 3, autocorrection: "I")
+        == [.deleteBackward, .insert("I"), .insert("\n")])
+    #expect(engine.press(.return, contextBefore: "teh", at: 4, autocorrection: "the")
+        == [.deleteBackward, .deleteBackward, .insert("he"), .insert("\n")])
+}
+
+@Test func returnCorrectsFinishedWord() {
+    var typist = correctingTypist()
+    typist.type("thays")
+    typist.press(.return)
+    #expect(typist.text == "That's\n")
+    #expect(typist.engine.shift == .on)
+}
+
+@Test(arguments: [".", ",", "?", "!", ":", ";", ")", "]", "}", "\""])
+func punctuationCorrectsFinishedWord(punctuation: String) {
+    var typist = correctingTypist()
+    typist.type("so thays")
+    typist.press(.page(.numbers), .character(punctuation))
+    #expect(typist.text == "So that's" + punctuation)
+}
+
+@Test func openingQuoteAfterAcceptedSuggestionKeepsSpace() {
+    var typist = Typist()
+    typist.type("hel")
+    typist.accept("Hello")
+    typist.press(.page(.numbers), .character("\""))
+    #expect(typist.text == "Hello \"")
+}
+
+@Test func otherKeysDoNotCorrect() {
+    var typist = correctingTypist()
+    typist.type("so teh")
+    // More of the word, an apostrophe and symbols that do not end a word.
+    typist.press(.shift, .shift, .page(.numbers), .character("'"))
+    #expect(typist.text == "So teh'")
+    typist.press(.backspace, .page(.numbers), .character("-"))
+    #expect(typist.text == "So teh-")
+    typist.press(.backspace)
+    typist.type("m")
+    #expect(typist.text == "So tehm")
+}
+
+@Test func correctsOnlyTheWordBeforeTheCursor() {
+    var engine = KeyboardEngine()
+    // No word is being typed, so there is nothing to replace.
+    #expect(engine.press(.space, contextBefore: "thays ", at: 1, autocorrection: "that's") == [.insert(" ")])
+    #expect(engine.press(.return, contextBefore: "", at: 2, autocorrection: "that's") == [.insert("\n")])
+    #expect(engine.press(.space, contextBefore: "the", at: 3, autocorrection: "the") == [.insert(" ")])
+    #expect(engine.press(.space, contextBefore: "thays", at: 4) == [.insert(" ")])
+}
+
+@Test func backspaceUndoesCorrection() {
+    var typist = correctingTypist()
+    typist.type("so thays ")
+    #expect(typist.text == "So that's ")
+    var engine = typist.engine
+    #expect(engine.press(.backspace, contextBefore: typist.text, at: 100)
+        == [.deleteBackward, .deleteBackward, .deleteBackward, .deleteBackward, .insert("ys")])
+
+    typist.press(.backspace)
+    #expect(typist.text == "So thays")
+    #expect(typist.engine.isAutocorrectionSuppressed(for: typist.text))
+    // The word is kept as typed this time.
+    typist.press(.space)
+    #expect(typist.text == "So thays ")
+    #expect(!typist.engine.isAutocorrectionSuppressed(for: typist.text))
+    // That was for the one word. The next is corrected as usual.
+    typist.type("thays ")
+    #expect(typist.text == "So thays that's ")
+}
+
+@Test func backspaceUndoesCorrectionMadeByReturnOrPunctuation() {
+    var typist = correctingTypist()
+    typist.type("so thays")
+    typist.press(.return)
+    #expect(typist.text == "So that's\n")
+    typist.press(.backspace)
+    #expect(typist.text == "So thays")
+    typist.press(.page(.numbers), .character("!"))
+    #expect(typist.text == "So thays!")
+}
+
+@Test func secondBackspaceDeletes() {
+    var typist = correctingTypist()
+    typist.type("so thays ")
+    typist.press(.backspace, .backspace)
+    #expect(typist.text == "So thay")
+    #expect(!typist.engine.isAutocorrectionSuppressed(for: typist.text))
+}
+
+@Test func changedWordIsCorrectedAgain() {
+    var typist = correctingTypist()
+    typist.type("so thays ")
+    typist.press(.backspace, .backspace)
+    typist.type("s ")
+    #expect(typist.text == "So that's ")
+}
+
+@Test func onlyTheNextPressUndoesCorrection() {
+    var typist = correctingTypist()
+    typist.type("so thays x")
+    typist.press(.backspace, .backspace)
+    #expect(typist.text == "So that's")
+
+    // Moving the cursor away and back also leaves the correction in place.
+    typist = correctingTypist()
+    typist.type("so thays ")
+    typist.engine.contextDidChange("So")
+    typist.engine.contextDidChange(typist.text)
+    typist.press(.backspace)
+    #expect(typist.text == "So that's")
+}
+
+@Test func shiftDoesNotStandInTheWayOfUndo() {
+    var typist = correctingTypist()
+    typist.type("so thays ")
+    typist.press(.shift, .backspace)
+    #expect(typist.text == "So thays")
+}
+
+@Test func doubleSpaceAfterCorrectionInsertsPeriod() {
+    var typist = correctingTypist()
+    typist.type("so thays")
+    typist.press(.space)
+    typist.pressQuickly(.space)
+    #expect(typist.text == "So that's. ")
+}
+
+@Test func keepingTypedWordSkipsCorrection() {
+    var typist = correctingTypist()
+    typist.type("so thays")
+    var engine = typist.engine
+    #expect(engine.keepTypedWord(contextBefore: typist.text) == [.insert(" ")])
+    typist.keepTypedWord()
+    #expect(typist.text == "So thays ")
+    // The space was not typed, so punctuation joins the word, as it does
+    // after a suggestion.
+    typist.press(.page(.numbers), .character("."))
+    #expect(typist.text == "So thays.")
+}
+
+@Test func backspaceAfterKeepingTypedWordDeletes() {
+    var typist = correctingTypist()
+    typist.type("so thays ")
+    typist.press(.backspace)
+    typist.keepTypedWord()
+    #expect(typist.text == "So thays ")
+    #expect(!typist.engine.isAutocorrectionSuppressed(for: typist.text))
+    typist.press(.backspace)
+    #expect(typist.text == "So thays")
+    // Nothing was undone, so the word is open to correction again.
+    #expect(!typist.engine.isAutocorrectionSuppressed(for: typist.text))
+    typist.press(.space)
+    #expect(typist.text == "So that's ")
+}
+
+@Test func acceptingSuggestionLeavesNothingToUndo() {
+    var typist = correctingTypist()
+    typist.type("so thays")
+    typist.accept("that's")
+    typist.press(.backspace)
+    #expect(typist.text == "So that's")
+}
+
+@Test func autocorrectionEndToEnd() {
+    // The engine and the word list together, as the keyboard uses them.
+    var typist = Typist()
+    func correction() -> String? {
+        guard !typist.engine.isAutocorrectionSuppressed(for: typist.text) else { return nil }
+        return Autocomplete.english.autocorrection(for: typist.text)
+    }
+    for character in "i think thays" {
+        typist.corrections = [:]
+        if let correction = correction() {
+            typist.corrections[String(Autocomplete.partialWord(in: typist.text))] = correction
+        }
+        typist.press(character == " " ? .space : .character(String(character)))
+    }
+    #expect(correction() == "that's")
+    typist.corrections = ["thays": "that's"]
+    typist.press(.space)
+    #expect(typist.text == "I think that's ")
+    typist.press(.backspace)
+    #expect(typist.text == "I think thays")
+    #expect(correction() == nil)
+    typist.press(.space)
+    #expect(typist.text == "I think thays ")
+    #expect(Autocomplete.english.userWordAction(for: typist.text) == .add("thays"))
 }

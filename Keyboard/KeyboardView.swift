@@ -13,11 +13,19 @@ final class KeyboardView: UIView {
         var shift: KeyboardEngine.ShiftState = .off
         var returnKeyTitle = "return"
         var returnKeyIsProminent = false
+        /// How likely each letter is to be typed next. A likely letter takes
+        /// touches that land just outside its key. Nothing is drawn
+        /// differently.
+        var characterWeights: [Character: Double] = [:]
     }
 
     var model = Model() {
         didSet {
-            guard model != oldValue else { return }
+            // The weights change on nearly every key press and are not drawn,
+            // so a change to them alone needs nothing done.
+            var drawn = oldValue
+            drawn.characterWeights = model.characterWeights
+            guard model != drawn else { return }
             if model.rows != oldValue.rows {
                 rebuildKeys()
             } else {
@@ -186,7 +194,7 @@ final class KeyboardView: UIView {
     }
 
     private func keyIndex(at point: CGPoint) -> Int? {
-        keyFrames.firstIndex { $0.touchFrame.contains(point) }
+        KeyboardGeometry.keyIndex(at: point, in: keyFrames, characterWeights: model.characterWeights)
     }
 
     private func setHighlighted(_ isHighlighted: Bool, at index: Int?) {

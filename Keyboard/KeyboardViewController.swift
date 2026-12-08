@@ -2,9 +2,10 @@ import KeyboardCore
 import UIKit
 
 /// The extension's entry point. It connects the parts: `KeyboardEngine`
-/// decides what a key press does, `Autocomplete` suggests words,
-/// `KeyboardView` and `SuggestionBar` draw them and report presses, and
-/// `textDocumentProxy` is the host app's text.
+/// decides what a key press does, `Autocomplete` suggests and corrects words
+/// and says which letters are likely next, `KeyboardView` and `SuggestionBar`
+/// draw them and report presses, and `textDocumentProxy` is the host app's
+/// text.
 final class KeyboardViewController: UIInputViewController {
     private let layout = KeyboardLayout.english
     private static let userWordsKey = "userWords"
@@ -13,6 +14,9 @@ final class KeyboardViewController: UIInputViewController {
     private var autocomplete: Autocomplete?
     /// What tapping the suggestion bar's prompt does.
     private var userWordAction: Autocomplete.UserWordAction?
+    /// The replacement to make when the word being typed is finished, which
+    /// the suggestion bar is showing.
+    private var pendingAutocorrection: SuggestionBar.Autocorrection?
     private var engine = KeyboardEngine()
     private let suggestionBar = SuggestionBar()
     private let keyboardView = KeyboardView()
@@ -35,6 +39,9 @@ final class KeyboardViewController: UIInputViewController {
 
         suggestionBar.onSelect = { [weak self] suggestion in
             self?.accept(suggestion)
+        }
+        suggestionBar.onKeepTypedWord = { [weak self] in
+            self?.keepTypedWord()
         }
         suggestionBar.onPromptTap = { [weak self] in
             self?.performUserWordAction()
@@ -108,11 +115,27 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handle(_ key: Key) {
-        apply(engine.press(key, contextBefore: contextBefore, at: ProcessInfo.processInfo.systemUptime))
+        let context = contextBefore
+        // The correction was worked out when the text was last seen to change.
+        // A host app can change it without saying so, and then the correction
+        // is for a word that is no longer there.
+        let autocorrection = pendingAutocorrection.flatMap {
+            $0.typed == Autocomplete.partialWord(in: context) ? $0.replacement : nil
+        }
+        apply(engine.press(
+            key,
+            contextBefore: context,
+            at: ProcessInfo.processInfo.systemUptime,
+            autocorrection: autocorrection
+        ))
     }
 
     private func accept(_ suggestion: String) {
         apply(engine.accept(suggestion: suggestion, contextBefore: contextBefore))
+    }
+
+    private func keepTypedWord() {
+        apply(engine.keepTypedWord(contextBefore: contextBefore))
     }
 
     /// Reading the word list takes long enough to hold up the keyboard
@@ -163,18 +186,33 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func render() {
+        // A field that turns autocorrection off, or asks for a URL or email
+        // address, does not want words suggested, corrected, or letters favored.
+        let disablesAutocomplete = textDocumentProxy.autocorrectionType == .no
+            || textDocumentProxy.keyboardType == .URL
+            || textDocumentProxy.keyboardType == .emailAddress
+        let autocomplete = disablesAutocomplete ? nil : autocomplete
+        let context = contextBefore
         let returnKeyType = textDocumentProxy.returnKeyType ?? .default
         keyboardView.model = KeyboardView.Model(
             rows: layout.rows(for: engine.page, showsGlobe: needsInputModeSwitchKey),
             shift: engine.shift,
             returnKeyTitle: returnKeyType.title,
-            returnKeyIsProminent: returnKeyType != .default
+            returnKeyIsProminent: returnKeyType != .default,
+            characterWeights: engine.page == .letters ? autocomplete?.nextCharacterWeights(for: context) ?? [:] : [:]
         )
-        // A field that turns autocorrection off, such as a username, does not
-        // want words suggested either.
-        let autocomplete = textDocumentProxy.autocorrectionType == .no ? nil : autocomplete
-        let context = contextBefore
-        suggestionBar.suggestions = autocomplete?.suggestions(for: context) ?? []
+        let lookup = autocomplete?.lookup(for: context)
+        suggestionBar.suggestions = lookup?.suggestions ?? []
+        if !engine.isAutocorrectionSuppressed(for: context),
+           let replacement = lookup?.autocorrection {
+            pendingAutocorrection = SuggestionBar.Autocorrection(
+                typed: String(Autocomplete.partialWord(in: context)),
+                replacement: replacement
+            )
+        } else {
+            pendingAutocorrection = nil
+        }
+        suggestionBar.autocorrection = pendingAutocorrection
         userWordAction = autocomplete?.userWordAction(for: context)
         suggestionBar.prompt = switch userWordAction {
         case .add(let word): "Add “\(word)”"
