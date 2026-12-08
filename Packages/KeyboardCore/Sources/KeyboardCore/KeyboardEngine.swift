@@ -6,9 +6,10 @@ public enum TextEdit: Equatable, Sendable {
     case deleteBackward
 }
 
-/// The typing rules: shift, page switching, auto-capitalization and the
-/// double-space period. It knows nothing about UIKit. Key presses go in with
-/// the text before the cursor, and the edits to make come out.
+/// The typing rules: shift, page switching, auto-capitalization, the
+/// double-space period and accepting a suggested word. It knows nothing about
+/// UIKit. Key presses go in with the text before the cursor, and the edits to
+/// make come out.
 public struct KeyboardEngine: Sendable {
     public enum ShiftState: Sendable {
         case off
@@ -41,6 +42,8 @@ public struct KeyboardEngine: Sendable {
 
     private var lastPress: (key: Key, time: TimeInterval)?
     private var knownContext: String?
+    /// Whether the text ends in the space that came with a suggestion.
+    private var spaceFollowsSuggestion = false
 
     public init() {}
 
@@ -58,7 +61,14 @@ public struct KeyboardEngine: Sendable {
         switch key {
         case .character(let character):
             let isUppercase = page == .letters && shift != .off
-            edits = [.insert(isUppercase ? character.uppercased() : character)]
+            let text = isUppercase ? character.uppercased() : character
+            if spaceFollowsSuggestion, contextBefore.last == " ", Self.punctuationJoiningWord.contains(character) {
+                // The user did not type that space, so "word " becomes
+                // "word." rather than "word .".
+                edits = [.deleteBackward, .insert(text)]
+            } else {
+                edits = [.insert(text)]
+            }
             if page != .letters, character == "'" {
                 page = .letters
             }
@@ -95,10 +105,22 @@ public struct KeyboardEngine: Sendable {
         }
 
         if !edits.isEmpty {
-            let context = Self.applying(edits, to: contextBefore)
-            knownContext = context
-            updateAutomaticShift(for: context)
+            didEdit(edits, after: contextBefore)
         }
+        return edits
+    }
+
+    /// Replaces the word being typed with `suggestion` followed by a space,
+    /// and returns the edits to apply, in order.
+    public mutating func accept(suggestion: String, contextBefore: String) -> [TextEdit] {
+        let typed = Autocomplete.partialWord(in: contextBefore)
+        // Only what differs is retyped: "hel" needs just "lo " to be "hello ".
+        let kept = zip(typed, suggestion).prefix { $0 == $1 }.count
+        let edits = Array(repeating: TextEdit.deleteBackward, count: typed.count - kept)
+            + [.insert(suggestion.dropFirst(kept) + " ")]
+        lastPress = nil
+        didEdit(edits, after: contextBefore)
+        spaceFollowsSuggestion = true
         return edits
     }
 
@@ -111,7 +133,15 @@ public struct KeyboardEngine: Sendable {
         guard contextBefore != knownContext else { return }
         knownContext = contextBefore
         lastPress = nil
+        spaceFollowsSuggestion = false
         updateAutomaticShift(for: contextBefore)
+    }
+
+    private mutating func didEdit(_ edits: [TextEdit], after contextBefore: String) {
+        let context = Self.applying(edits, to: contextBefore)
+        knownContext = context
+        spaceFollowsSuggestion = false
+        updateAutomaticShift(for: context)
     }
 
     private mutating func updateAutomaticShift(for context: String) {
@@ -163,4 +193,6 @@ public struct KeyboardEngine: Sendable {
 
     private static let sentenceTerminators: Set<Character> = [".", "!", "?"]
     private static let closingPunctuation: Set<Character> = ["\"", "'", ")", "]", "}", "”", "’"]
+    /// Punctuation that belongs right after a word, with no space between.
+    private static let punctuationJoiningWord: Set<String> = [".", ",", "?", "!", ":", ";"]
 }

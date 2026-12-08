@@ -8,7 +8,8 @@ let package = Package(
         .library(name: "KeyboardCore", targets: ["KeyboardCore"]),
     ],
     targets: [
-        .target(name: "KeyboardCore"),
+        .target(name: "KeyboardCore", resources: [.process("Resources")]),
+        .executableTarget(name: "LookupBenchmark", dependencies: ["KeyboardCore"]),
         .testTarget(name: "KeyboardCoreTests", dependencies: ["KeyboardCore"]),
     ]
 )

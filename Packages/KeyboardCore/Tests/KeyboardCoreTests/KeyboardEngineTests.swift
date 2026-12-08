@@ -32,8 +32,17 @@ private struct Typist {
         }
     }
 
+    mutating func accept(_ suggestion: String) {
+        time += 1
+        apply(engine.accept(suggestion: suggestion, contextBefore: text))
+    }
+
     private mutating func apply(_ key: Key) {
-        for edit in engine.press(key, contextBefore: text, at: time) {
+        apply(engine.press(key, contextBefore: text, at: time))
+    }
+
+    private mutating func apply(_ edits: [TextEdit]) {
+        for edit in edits {
             switch edit {
             case .insert(let inserted): text += inserted
             case .deleteBackward: if !text.isEmpty { text.removeLast() }
@@ -143,6 +152,47 @@ private struct Typist {
     engine.autocapitalization = .sentences
     engine.contextDidChange("")
     #expect(engine.shift == .on)
+}
+
+@Test func acceptingSuggestionCompletesWord() {
+    var typist = Typist()
+    typist.type("say hel")
+    #expect(typist.engine.accept(suggestion: "hello", contextBefore: typist.text) == [.insert("lo ")])
+    typist.accept("hello")
+    #expect(typist.text == "Say hello ")
+}
+
+@Test func acceptingSuggestionReplacesDifferentCapitals() {
+    var typist = Typist()
+    typist.type("so i")
+    typist.accept("I'm")
+    #expect(typist.text == "So I'm ")
+}
+
+@Test func punctuationJoinsAcceptedSuggestion() {
+    var typist = Typist()
+    typist.type("hel")
+    typist.accept("Hello")
+    typist.press(.page(.numbers), .character("."))
+    #expect(typist.text == "Hello.")
+    typist.press(.space)
+    #expect(typist.engine.shift == .on)
+}
+
+@Test func punctuationKeepsTypedSpace() {
+    var typist = Typist()
+    typist.type("hello ")
+    typist.press(.page(.numbers), .character("."))
+    #expect(typist.text == "Hello .")
+}
+
+@Test func letterAfterAcceptedSuggestionKeepsSpace() {
+    var typist = Typist()
+    typist.type("hel")
+    typist.accept("Hello")
+    typist.type("you")
+    typist.press(.page(.numbers), .character("?"))
+    #expect(typist.text == "Hello you?")
 }
 
 @Test(arguments: [

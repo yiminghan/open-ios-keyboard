@@ -28,6 +28,19 @@ struct ContentView: View {
                 } footer: {
                     Text("Hold the globe key to switch to OpenKeyboard.")
                 }
+
+                Section("Acknowledgements") {
+                    Text("""
+                        Word suggestions use a list built from \
+                        [wordfreq](https://github.com/rspeer/wordfreq) by Robyn Speer, with spellings \
+                        from [SCOWL](https://wordlist.aspell.net) by Kevin Atkinson. wordfreq includes \
+                        data from OpenSubtitles, Google Books Ngrams, Wikipedia, and SUBTLEX, which is \
+                        freely available data by Marc Brysbaert and colleagues. The word list is shared \
+                        under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+                        """)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
             .navigationTitle("OpenKeyboard")
         }
