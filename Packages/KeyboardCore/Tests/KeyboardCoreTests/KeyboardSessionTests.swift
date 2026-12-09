@@ -369,3 +369,28 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(session.contextDidChange("a") == [.setMarkedText("x")])
     #expect(session.press(.backspace, contextBefore: "a", at: 1) == [.setMarkedText(""), .deleteBackward])
 }
+
+// MARK: - Word lists
+
+@Test func wordListGoesToTheMethodsOfItsLanguageOnly() {
+    let session = KeyboardSession(
+        registry: InputModeRegistry(languages: [English(), FakeChinese()]),
+        traits: HostTraits(autocapitalization: .none)
+    )
+    let typist = Typist(session)
+    session.setAutocomplete(Autocomplete(words: ["hello", "help"]), forLanguage: "en")
+    typist.type("hel")
+    #expect(session.state.wordSuggestions?.words.contains("hello") == true)
+    typist.host.apply(session.selectSuggestion("hello", contextBefore: typist.host.text, at: 100))
+    #expect(typist.host.text == "hello ")
+
+    typist.host.apply(session.activate(fakePinyin, contextBefore: typist.host.text))
+    #expect(session.state.wordSuggestions == nil)
+
+    // Switching back finds the word list still there.
+    typist.host.apply(session.activate(english, contextBefore: typist.host.text))
+    typist.type("hel")
+    #expect(session.state.wordSuggestions?.words.contains("hello") == true)
+    session.setAutocomplete(nil, forLanguage: "en")
+    #expect(session.state.wordSuggestions == nil)
+}

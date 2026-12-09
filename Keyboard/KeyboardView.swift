@@ -22,6 +22,11 @@ final class KeyboardView: UIView {
         }
     }
 
+    /// How likely each character is to be typed next. A likely character's
+    /// key takes touches that land just outside it. Nothing is drawn
+    /// differently, so a change needs nothing redrawn.
+    var characterWeights: [Character: Double] = [:]
+
     var onKeyPress: ((KeyAction) -> Void)?
 
     /// The input method's alternatives, listed in the room the layout leaves
@@ -199,7 +204,7 @@ final class KeyboardView: UIView {
     }
 
     private func keyIndex(at point: CGPoint) -> Int? {
-        keyFrames.firstIndex { $0.touchFrame.contains(point) }
+        KeyboardGeometry.keyIndex(at: point, in: keyFrames, characterWeights: characterWeights)
     }
 
     private func setHighlighted(_ isHighlighted: Bool, at index: Int?) {

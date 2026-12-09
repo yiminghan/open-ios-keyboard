@@ -59,6 +59,8 @@ public final class KeyboardSession {
     /// The only input method alive. Replaced, not kept, on a mode switch, so
     /// a method's data is in memory only while it is in use.
     private var inputMethod: any InputMethod
+    /// Word lists by language id, handed to each method of that language.
+    private var autocompletes: [String: Autocomplete] = [:]
     /// The marked text the host is showing, as far as the session knows.
     private var markedText = ""
     private var lastEventTime: TimeInterval = 0
@@ -102,6 +104,17 @@ public final class KeyboardSession {
     /// Handles the user picking one of `state.candidates`.
     public func select(_ candidate: Candidate, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
         send(.candidate(candidate), contextBefore: contextBefore, at: time)
+    }
+
+    /// Handles the user picking one of `state.wordSuggestions`.
+    public func selectSuggestion(_ word: String, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
+        send(.suggestion(word), contextBefore: contextBefore, at: time)
+    }
+
+    /// Finishes the word being typed as it is, instead of making the
+    /// autocorrection `state.wordSuggestions` offers.
+    public func keepTypedWord(contextBefore: String, at time: TimeInterval) -> [TextEdit] {
+        send(.keepTypedWord, contextBefore: contextBefore, at: time)
     }
 
     /// Handles the user picking one of `state.alternatives`.
@@ -166,6 +179,18 @@ public final class KeyboardSession {
         return edits
     }
 
+    // MARK: - Word lists
+
+    /// Sets the words the input methods of a language suggest and correct to,
+    /// such as once they have loaded or the user has added one of their own.
+    /// `nil` takes them away.
+    public func setAutocomplete(_ autocomplete: Autocomplete?, forLanguage languageID: String) {
+        autocompletes[languageID] = autocomplete
+        if activeMode.language.id == languageID {
+            inputMethod.autocomplete = autocomplete
+        }
+    }
+
     // MARK: - Input modes
 
     /// Switches to the enabled mode after the active one, wrapping around.
@@ -201,6 +226,7 @@ public final class KeyboardSession {
         // Assigning releases the old method, and its data, before the new
         // method has loaded anything.
         inputMethod = mode.keyboardType.makeInputMethod()
+        inputMethod.autocomplete = autocompletes[mode.language.id]
         updateInputMethodTraits()
         _ = inputMethod.handle(
             .contextChanged,

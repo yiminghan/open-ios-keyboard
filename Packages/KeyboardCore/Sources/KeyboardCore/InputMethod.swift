@@ -63,17 +63,23 @@ public struct HostTraits: Equatable, Sendable {
     /// When set, the layout should include a `.nextInputMode` key with this
     /// label. `KeyboardSession` sets it when more than one mode is enabled.
     public var inputModeSwitchLabel: String?
+    /// Whether the field wants words suggested and corrected, and likely
+    /// letters favored. A field that turns autocorrection off, or asks for a
+    /// URL or an email address, does not.
+    public var allowsAutocorrection: Bool
 
     public init(
         autocapitalization: Autocapitalization = .sentences,
         returnKeyType: ReturnKeyType = .default,
         showsGlobeKey: Bool = false,
-        inputModeSwitchLabel: String? = nil
+        inputModeSwitchLabel: String? = nil,
+        allowsAutocorrection: Bool = true
     ) {
         self.autocapitalization = autocapitalization
         self.returnKeyType = returnKeyType
         self.showsGlobeKey = showsGlobeKey
         self.inputModeSwitchLabel = inputModeSwitchLabel
+        self.allowsAutocorrection = allowsAutocorrection
     }
 }
 
@@ -114,6 +120,40 @@ public struct Composition: Hashable, Sendable {
     }
 }
 
+/// Words offered for the word before the cursor by an input method that types
+/// directly, for the suggestion bar.
+public struct WordSuggestions: Equatable, Sendable {
+    /// A replacement that will be made for the word being typed when it is
+    /// finished.
+    public struct Autocorrection: Equatable, Sendable {
+        public var typed: String
+        public var replacement: String
+
+        public init(typed: String, replacement: String) {
+            self.typed = typed
+            self.replacement = replacement
+        }
+    }
+
+    /// Best first. Picking one comes back as `InputEvent.suggestion`.
+    public var words: [String]
+    /// Shown with the word as typed, which `InputEvent.keepTypedWord` keeps.
+    public var autocorrection: Autocorrection?
+    /// What the bar can offer to do with the user's own words when it has no
+    /// words to show.
+    public var userWordAction: Autocomplete.UserWordAction?
+
+    public init(
+        words: [String] = [],
+        autocorrection: Autocorrection? = nil,
+        userWordAction: Autocomplete.UserWordAction? = nil
+    ) {
+        self.words = words
+        self.autocorrection = autocorrection
+        self.userWordAction = userWordAction
+    }
+}
+
 /// Everything the keyboard draws for an input method. The views render this
 /// and nothing else, so anything a method wants on screen goes here.
 public struct InputMethodState: Equatable, Sendable {
@@ -126,6 +166,13 @@ public struct InputMethodState: Equatable, Sendable {
     /// pinyin syllables the digits typed so far on a 9-key pad could stand
     /// for. Choices come back as `InputEvent.alternative`.
     public var alternatives: [Candidate]
+    /// Words for the bar above the keys while nothing is being composed, for
+    /// a method that types directly. `nil` when it has none to offer.
+    public var wordSuggestions: WordSuggestions?
+    /// How likely each character is to be typed next, from 0 to 1. A likely
+    /// character's key takes touches that land just outside it; nothing is
+    /// drawn differently.
+    public var characterWeights: [Character: Double]
     /// Keeps the candidate bar on screen even while it is empty, so the
     /// keyboard does not change height each time composing starts and ends.
     public var reservesCandidateBar: Bool
@@ -135,12 +182,16 @@ public struct InputMethodState: Equatable, Sendable {
         composition: Composition? = nil,
         candidates: [Candidate] = [],
         alternatives: [Candidate] = [],
+        wordSuggestions: WordSuggestions? = nil,
+        characterWeights: [Character: Double] = [:],
         reservesCandidateBar: Bool = false
     ) {
         self.layout = layout
         self.composition = composition
         self.candidates = candidates
         self.alternatives = alternatives
+        self.wordSuggestions = wordSuggestions
+        self.characterWeights = characterWeights
         self.reservesCandidateBar = reservesCandidateBar
     }
 
@@ -162,6 +213,12 @@ public enum InputEvent: Equatable, Sendable {
     case candidate(Candidate)
     /// The user picked one of `InputMethodState.alternatives`.
     case alternative(Candidate)
+    /// The user picked a word from `InputMethodState.wordSuggestions`, the
+    /// autocorrection among them.
+    case suggestion(String)
+    /// The user chose to finish the word being typed as it is, rather than
+    /// have `WordSuggestions.autocorrection` replace it.
+    case keepTypedWord
     /// The text or cursor may have changed for a reason other than this
     /// keyboard's last edits, such as the user moving the cursor or the
     /// keyboard appearing. The system also reports the keyboard's own edits
@@ -210,9 +267,21 @@ public protocol InputMethod {
     /// changes. `state` must reflect it.
     var traits: HostTraits { get set }
 
+    /// The words to suggest and correct to for the method's language, set by
+    /// the session once they have loaded. A method that does not suggest
+    /// words can leave this out and ignore it.
+    var autocomplete: Autocomplete? { get set }
+
     var state: InputMethodState { get }
 
     /// Handles an event and returns the edits to apply, in order. Return only
     /// `.insert` and `.deleteBackward`; marked text follows from `state`.
     mutating func handle(_ event: InputEvent, context: InputContext) -> [TextEdit]
+}
+
+extension InputMethod {
+    public var autocomplete: Autocomplete? {
+        get { nil }
+        set {}
+    }
 }

@@ -148,7 +148,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             isPickingPunctuation = false
             return commitLetters()
 
-        case .contextChanged:
+        case .contextChanged, .suggestion, .keepTypedWord:
             return []
         }
     }

@@ -8,7 +8,15 @@ let package = Package(
         .library(name: "KeyboardCore", targets: ["KeyboardCore"]),
     ],
     targets: [
-        .target(name: "KeyboardCore", resources: [.copy("Resources/pinyin.dict")]),
+        .target(
+            name: "KeyboardCore",
+            resources: [
+                .copy("Resources/pinyin.dict"),
+                .process("Resources/en.txt"),
+                .process("Resources/en-LICENSE.md"),
+            ]
+        ),
+        .executableTarget(name: "LookupBenchmark", dependencies: ["KeyboardCore"]),
         .testTarget(
             name: "KeyboardCoreTests",
             dependencies: ["KeyboardCore"],

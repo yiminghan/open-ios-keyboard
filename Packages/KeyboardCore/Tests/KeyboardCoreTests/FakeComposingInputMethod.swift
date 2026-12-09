@@ -58,7 +58,7 @@ struct FakeComposingInputMethod: InputMethod {
         case .alternative(let alternative):
             buffer = alternative.text
             return []
-        case .key, .contextChanged:
+        case .key, .contextChanged, .suggestion, .keepTypedWord:
             return []
         }
     }
