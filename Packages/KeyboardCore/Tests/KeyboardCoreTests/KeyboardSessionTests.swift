@@ -2,8 +2,6 @@ import Foundation
 import Testing
 @testable import KeyboardCore
 
-/// Drives a session and applies its edits to a fake host, the way the
-/// keyboard extension does.
 private final class Typist {
     let session: KeyboardSession
     var host = FakeHost()
@@ -43,8 +41,6 @@ private final class Typist {
 private let english = InputModeID(language: "en", keyboardType: "qwerty")
 private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pinyin")
 
-// MARK: - Registry
-
 @Test func standardRegistryHasEnglishThenChinese() {
     let pinyin = InputModeID(language: "zh-Hans", keyboardType: "pinyin-9key")
     #expect(InputModeRegistry.standard.modes.map(\.id) == [english, pinyin])
@@ -53,24 +49,28 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(InputModeRegistry.standard.mode(pinyin)?.shortLabel == "中")
 }
 
-@Test func registeringALanguageAddsItsKeyboardTypes() {
-    struct TwoTypes: Language {
-        let id = "zh-Hans"
-        let name = "简体中文"
-        let shortLabel = "中"
-        var keyboardTypes: [KeyboardType] {
-            [
-                KeyboardType(id: "pinyin-9key", name: "拼音九宫格", shortLabel: "九") { FakeComposingInputMethod() },
-                KeyboardType(id: "pinyin-qwerty", name: "拼音全键盘") { FakeComposingInputMethod() },
-            ]
-        }
+private struct TwoChineseTypes: Language {
+    let id = "zh-Hans"
+    let name = "简体中文"
+    let shortLabel = "中"
+    var keyboardTypes: [KeyboardType] {
+        [
+            KeyboardType(id: "pinyin-9key", name: "拼音九宫格", shortLabel: "九") { FakeComposingInputMethod() },
+            KeyboardType(id: "pinyin-qwerty", name: "拼音全键盘") { FakeComposingInputMethod() },
+        ]
     }
+}
+
+@Test func registeringALanguageAddsItsKeyboardTypes() {
     var registry = InputModeRegistry.standard
-    registry.register(TwoTypes())
+    registry.register(TwoChineseTypes())
     #expect(registry.modes.map(\.id.description) == ["en/qwerty", "zh-Hans/pinyin-9key", "zh-Hans/pinyin-qwerty"])
     #expect(registry.modes.map(\.shortLabel) == ["EN", "九", "中"])
+}
 
-    // Registering the same language again replaces it.
+@Test func reRegisteringALanguageReplacesItsKeyboardTypes() {
+    var registry = InputModeRegistry.standard
+    registry.register(TwoChineseTypes())
     registry.register(FakeChinese())
     #expect(registry.modes.map(\.id) == [english, fakePinyin])
 }
@@ -81,8 +81,6 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(InputModeID("en") == nil)
     #expect(InputModeID("/qwerty") == nil)
 }
-
-// MARK: - English through the session
 
 @Test func englishTypesThroughTheSession() {
     let typist = Typist(KeyboardSession())
@@ -100,14 +98,11 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(typist.session.activeMode.id == english)
 }
 
-// MARK: - Switching
-
-@Test func switchKeyCyclesThroughTheEnabledModes() throws {
+@Test func switchKeyCyclesModesAndShowsNextModeLabel() throws {
     let typist = Typist(English(), FakeChinese())
     #expect(typist.session.enabledModes.map(\.id) == [english, fakePinyin])
     #expect(typist.session.activeMode.id == english)
 
-    // The key is labeled with the mode it leads to.
     var switchKey = try #require(typist.session.state.layout.keys.first { $0.key.action == .nextInputMode })
     #expect(switchKey.key.label == .text("中"))
 
@@ -131,14 +126,13 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(typist.host.text == "Hi 你好ni")
 }
 
-@Test func switchingAwayCommitsTheComposition() {
+@Test func switchingAwayCommitsCompositionIntoNewModeContext() {
     let typist = Typist(FakeChinese(), English())
     typist.type("ni")
     typist.press(.nextInputMode)
     #expect(typist.host.text == "ni")
     #expect(typist.host.markedText == "")
     #expect(typist.session.state.composition == nil)
-    // The new mode sees the committed text: "ni" does not end a sentence.
     typist.type("a")
     #expect(typist.host.text == "nia")
 }
@@ -185,8 +179,6 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(counter.made == 2)
 }
 
-// MARK: - Preferences
-
 @Test func activeModeIsRememberedAcrossSessions() throws {
     let suite = "KeyboardSessionTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -201,20 +193,27 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(second.activeMode.id == fakePinyin)
 }
 
-@Test func onlyEnabledModesTakePartInSwitching() {
+@Test func fallsBackToFirstEnabledModeWhenSavedActiveModeIsDisabled() {
     let registry = InputModeRegistry(languages: [English(), FakeChinese()])
     let preferences = InMemoryInputModePreferences(
         enabledModeIDs: [fakePinyin, InputModeID(language: "xx", keyboardType: "gone")],
         activeModeID: english
     )
     let session = KeyboardSession(registry: registry, preferences: preferences)
-    // The saved active mode is not enabled, so the first enabled one is used.
     #expect(session.enabledModes.map(\.id) == [fakePinyin])
     #expect(session.activeMode.id == fakePinyin)
     #expect(!session.state.layout.keys.contains { $0.key.action == .nextInputMode })
     #expect(session.activate(english, contextBefore: "") == [])
     #expect(session.activeMode.id == fakePinyin)
+}
 
+@Test func updatingEnabledModesUpdatesActiveModeAndSwitchKey() {
+    let registry = InputModeRegistry(languages: [English(), FakeChinese()])
+    let preferences = InMemoryInputModePreferences(
+        enabledModeIDs: [fakePinyin],
+        activeModeID: fakePinyin
+    )
+    let session = KeyboardSession(registry: registry, preferences: preferences)
     #expect(session.setEnabledModes([english], contextBefore: "") == [])
     #expect(session.activeMode.id == english)
 
@@ -224,8 +223,6 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     _ = session.activate(fakePinyin, contextBefore: "")
     #expect(session.activeMode.id == fakePinyin)
 }
-
-// MARK: - Composing and candidates
 
 @Test func keysComposeInsteadOfTyping() {
     let typist = Typist(FakeChinese())
@@ -248,7 +245,6 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     let session = KeyboardSession(registry: InputModeRegistry(languages: [FakeChinese()]))
     #expect(session.press(.character("n"), contextBefore: "", at: 1) == [.setMarkedText("n")])
     #expect(session.press(.character("i"), contextBefore: "", at: 2) == [.setMarkedText("ni")])
-    // Nothing changed, so there is nothing to send.
     #expect(session.press(.shift, contextBefore: "", at: 3) == [])
     #expect(session.contextDidChange("") == [])
 }
@@ -344,9 +340,7 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(session.press(.space, contextBefore: "", at: 3) == [.insert("你")])
 }
 
-/// A method that deletes while its composition is on screen has the marked
-/// text taken down first, so the delete reaches the committed text.
-@Test func markedTextIsClearedBeforeADelete() {
+@Test func markedTextIsClearedBeforeDeleteReachesCommittedText() {
     struct Deleting: InputMethod {
         var traits = HostTraits()
         var composing = true
@@ -370,9 +364,7 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     #expect(session.press(.backspace, contextBefore: "a", at: 1) == [.setMarkedText(""), .deleteBackward])
 }
 
-// MARK: - Word lists
-
-@Test func wordListGoesToTheMethodsOfItsLanguageOnly() {
+@Test func wordListAppliesOnlyToItsLanguageAndPersistsAcrossSwitches() {
     let session = KeyboardSession(
         registry: InputModeRegistry(languages: [English(), FakeChinese()]),
         traits: HostTraits(autocapitalization: .none)
@@ -387,7 +379,6 @@ private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pi
     typist.host.apply(session.activate(fakePinyin, contextBefore: typist.host.text))
     #expect(session.state.wordSuggestions == nil)
 
-    // Switching back finds the word list still there.
     typist.host.apply(session.activate(english, contextBefore: typist.host.text))
     typist.type("hel")
     #expect(session.state.wordSuggestions?.words.contains("hello") == true)

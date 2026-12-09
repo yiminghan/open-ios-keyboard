@@ -1,9 +1,6 @@
 import KeyboardCore
 import UIKit
 
-/// The input method's alternatives as a list that scrolls up and down, drawn
-/// like one tall key. A 9-key pinyin method lists the ways to read the next
-/// syllable here, in the column the punctuation keys otherwise have.
 final class AlternativesListView: UIView {
     var alternatives: [Candidate] = [] {
         didSet {
@@ -29,7 +26,6 @@ final class AlternativesListView: UIView {
         scrollView.showsVerticalScrollIndicator = false
         scrollView.alwaysBounceVertical = true
         if #available(iOS 26.0, *) {
-            // See `CandidateBarView`: no blur where the list meets its edges.
             scrollView.topEdgeEffect.isHidden = true
             scrollView.bottomEdgeEffect.isHidden = true
         }

@@ -15,28 +15,29 @@ public struct English: Language {
 }
 
 extension LatinLayout {
-    /// US English QWERTY.
+    private static let modifierKeyWidth = KeySlot.Width.units(1.5)
+
     public static let englishQWERTY = LatinLayout(pages: [
         .letters: [
             characters("qwertyuiop"),
             characters("asdfghjkl"),
-            [KeySlot(.shift, width: .units(1.5))]
+            [KeySlot(.shift, width: modifierKeyWidth)]
                 + characters("zxcvbnm")
-                + [KeySlot(.backspace, width: .units(1.5))],
+                + [KeySlot(.backspace, width: modifierKeyWidth)],
         ],
         .numbers: [
             characters("1234567890"),
             characters("-/:;()$&@\""),
-            [KeySlot(.page(.symbols), width: .units(1.5))]
+            [KeySlot(.page(.symbols), width: modifierKeyWidth)]
                 + characters(".,?!'", width: .flexible)
-                + [KeySlot(.backspace, width: .units(1.5))],
+                + [KeySlot(.backspace, width: modifierKeyWidth)],
         ],
         .symbols: [
             characters("[]{}#%^*+="),
             characters("_\\|~<>€£¥•"),
-            [KeySlot(.page(.numbers), width: .units(1.5))]
+            [KeySlot(.page(.numbers), width: modifierKeyWidth)]
                 + characters(".,?!'", width: .flexible)
-                + [KeySlot(.backspace, width: .units(1.5))],
+                + [KeySlot(.backspace, width: modifierKeyWidth)],
         ],
     ])
 }

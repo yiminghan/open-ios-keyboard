@@ -7,15 +7,12 @@ public struct SimplifiedChinese: Language {
 
     public var keyboardTypes: [KeyboardType] {
         [
-            // Opens the dictionary each time it is switched to, which costs
-            // nothing until it is used: the file is only mapped into memory.
+            // Reopening the dictionary on each switch is free: it is only memory-mapped.
             KeyboardType(id: "pinyin-9key", name: "拼音九宫格") {
                 PinyinNineKeyInputMethod()
             },
-            // Pinyin on QWERTY goes here: a method that feeds letters to a
-            // `PinyinEngine` over an index built for a letter-for-letter
-            // `PinyinKeyCoding`. Give one of the two a `shortLabel` then, so
-            // the switch key can tell them apart.
+            // QWERTY pinyin: a `PinyinEngine` over a letter-for-letter `PinyinKeyCoding`;
+            // give one of the two a `shortLabel` so the switch key can tell them apart.
         ]
     }
 }

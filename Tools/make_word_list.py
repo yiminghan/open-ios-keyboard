@@ -1,41 +1,40 @@
 #!/usr/bin/env python3
 """Builds the keyboard's English word list.
 
-The words and their order come from wordfreq: its English list, most common
-first. The SCOWL Hunspell dictionary decides which of them to keep and how
-they are spelled:
-
-- A wordfreq entry that is not a dictionary word is dropped. That removes
-  typos ("dont"), foreign words, numbers and other tokens that are common in
-  the source text but are not words to suggest.
-- A word the dictionary marks as offensive is dropped. Such a word can still
-  be typed, and added on the keyboard as one of the user's own words.
-- wordfreq is all lowercase, so capitals are taken from the dictionary:
-  "i'm" becomes "I'm" and "monday" becomes "Monday". A word the dictionary has
-  in lowercase too, such as "may" or "china", stays lowercase.
-
-Usage:
-    pip install wordfreq
-    Tools/make_word_list.py --dic en_US.dic --aff en_US.aff \\
-        --output Packages/KeyboardCore/Sources/KeyboardCore/Resources/en.txt
-
-The .dic and .aff files are in hunspell-en_US-<version>.zip from
-https://github.com/en-wl/wordlist/releases.
+Filters wordfreq against SCOWL Hunspell (.dic/.aff: https://github.com/en-wl/wordlist/releases).
+Usage: Tools/make_word_list.py --dic en_US.dic --aff en_US.aff --output en.txt
 """
 
 import argparse
 import re
 from collections import defaultdict
+from typing import Dict, Iterator, List, NamedTuple, Optional, Pattern, Set, Tuple
 
 OFFENSIVE_FLAG = "!"
-# The only one-letter words worth suggesting. The dictionary lists every letter.
+# Hunspell lists every single letter; keep only real words.
 ONE_LETTER_WORDS = {"a": "a", "i": "I"}
 WORD = re.compile(r"[a-z]+(?:'[a-z]+)*")
 
 
-def read_affix_rules(path):
-    """Returns {flag: (kind, combines, [(strip, add, condition)])}."""
-    rules = {}
+class AffixEntry(NamedTuple):
+    strip: str
+    add: str
+    condition: Pattern[str]
+
+
+class AffixRuleSet(NamedTuple):
+    kind: str
+    combines: bool
+    entries: List[AffixEntry]
+
+
+class Dictionary(NamedTuple):
+    spellings: Dict[str, Set[str]]
+    offensive: Set[str]
+
+
+def read_affix_rules(path: str) -> Dict[str, AffixRuleSet]:
+    rules: Dict[str, AffixRuleSet] = {}
     with open(path, encoding="utf-8") as file:
         for line in file:
             fields = line.split("#")[0].split()
@@ -43,49 +42,47 @@ def read_affix_rules(path):
                 continue
             kind, flag = fields[0], fields[1]
             if flag not in rules:
-                # The header line: kind, flag, whether it combines, rule count.
-                rules[flag] = (kind, fields[2] == "Y", [])
+                # Hunspell .aff header: PFX/SFX <flag> <Y|N combines> <count>
+                rules[flag] = AffixRuleSet(kind, fields[2] == "Y", [])
                 continue
             strip = "" if fields[2] == "0" else fields[2]
             add = "" if fields[3] == "0" else fields[3]
             condition = fields[4] if len(fields) > 4 else "."
             pattern = re.compile(f"^{condition}" if kind == "PFX" else f"{condition}$")
-            rules[flag][2].append((strip, add, pattern))
+            rules[flag].entries.append(AffixEntry(strip, add, pattern))
     return rules
 
 
-def apply(rule_set, word):
-    kind, _, rules = rule_set
-    for strip, add, pattern in rules:
-        if not pattern.search(word):
+def apply(rule_set: AffixRuleSet, word: str) -> Iterator[str]:
+    for entry in rule_set.entries:
+        if not entry.condition.search(word):
             continue
-        if kind == "PFX":
-            yield add + word[len(strip):]
+        if rule_set.kind == "PFX":
+            yield entry.add + word[len(entry.strip):]
         else:
-            yield word[: len(word) - len(strip)] + add
+            yield word[: len(word) - len(entry.strip)] + entry.add
 
 
-def read_dictionary(dic_path, aff_path):
-    """Returns ({lowercase word: {spellings}}, {offensive lowercase words})."""
+def read_dictionary(dic_path: str, aff_path: str) -> Dictionary:
     rules = read_affix_rules(aff_path)
-    spellings = defaultdict(set)
-    offensive = set()
+    spellings: Dict[str, Set[str]] = defaultdict(set)
+    offensive: Set[str] = set()
     with open(dic_path, encoding="utf-8") as file:
-        next(file)  # The first line is the entry count.
+        next(file)  # Hunspell .dic line 1 is the entry count.
         for line in file:
-            stem, _, flags = line.split()[0].partition("/")
+            stem, _, raw_flags = line.split()[0].partition("/")
             if any(character.isdigit() for character in stem):
                 continue
-            flags = [flag for flag in flags if flag in rules]
-            prefixes = [rules[flag] for flag in flags if rules[flag][0] == "PFX"]
-            suffixes = [rules[flag] for flag in flags if rules[flag][0] == "SFX"]
+            active_rules = [rules[flag] for flag in raw_flags if flag in rules]
+            prefixes = [rule for rule in active_rules if rule.kind == "PFX"]
+            suffixes = [rule for rule in active_rules if rule.kind == "SFX"]
 
             forms = {stem}
-            suffixed = {(form, rule[1]) for rule in suffixes for form in apply(rule, stem)}
+            suffixed = {(form, rule.combines) for rule in suffixes for form in apply(rule, stem)}
             forms.update(form for form, _ in suffixed)
             for prefix in prefixes:
                 forms.update(apply(prefix, stem))
-                if prefix[1]:
+                if prefix.combines:
                     forms.update(
                         prefixed
                         for form, combines in suffixed if combines
@@ -94,13 +91,16 @@ def read_dictionary(dic_path, aff_path):
 
             for form in forms:
                 spellings[form.lower()].add(form)
-            if OFFENSIVE_FLAG in line.split()[0].partition("/")[2]:
+            if OFFENSIVE_FLAG in raw_flags:
                 offensive.update(form.lower() for form in forms)
-    return spellings, offensive
+    return Dictionary(spellings, offensive)
 
 
-def spelling(word, spellings):
-    """The dictionary's spelling of a lowercase word, or None if it has none."""
+def prefer_title_case(form: str) -> Tuple[bool, str]:
+    return (form != form.capitalize(), form)
+
+
+def spelling(word: str, spellings: Dict[str, Set[str]]) -> Optional[str]:
     if len(word) == 1:
         return ONE_LETTER_WORDS.get(word)
     known = spellings.get(word)
@@ -108,8 +108,7 @@ def spelling(word, spellings):
         return None
     if word in known:
         return word
-    # Otherwise it is only ever capitalized. Prefer "Ed" to "ED".
-    return min(known, key=lambda form: (form != form.capitalize(), form))
+    return min(known, key=prefer_title_case)
 
 
 def main():

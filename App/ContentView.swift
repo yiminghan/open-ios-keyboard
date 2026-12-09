@@ -1,8 +1,6 @@
 import KeyboardCore
 import SwiftUI
 
-/// The host app carries the keyboard extension, explains how to turn it on,
-/// holds its shared settings, and gives you a field to try it in.
 struct ContentView: View {
     private static let sharedDefaults = KeyboardSettings.sharedDefaults()
 

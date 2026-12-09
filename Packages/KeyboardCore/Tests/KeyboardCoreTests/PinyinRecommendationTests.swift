@@ -2,52 +2,22 @@ import Foundation
 import Testing
 @testable import KeyboardCore
 
-// What the 9-key pinyin keyboard recommends, measured against lists of what
-// a Mandarin typist expects. There are two, in `Resources`, each with an
-// "about" that describes its fields:
-//
-// - `NineKeyRecommendationCases.json`: the input is the digit keys pressed on
-//   the pad (64426). This is what the 9-key keyboard is tested on.
-// - `PinyinRecommendationCases.json`: the input is written as pinyin (ni hao)
-//   and does not depend on the layout; here it is typed on the 9-key pad.
-//
-// Every case is typed key by key into a real `PinyinNineKeyInputMethod` with
-// the dictionary the keyboard ships with, and the expected text is looked
-// for in `state.candidates`.
-//
-//     swift test --filter Recommendation
-//
-// prints a summary for each file of how often the expected text came first,
-// in the first three and in the first eight, and lists the known failures.
-
-// MARK: - Cases
-
 struct RecommendationCase: Sendable, CustomTestStringConvertible {
     enum Step: Hashable, Sendable {
-        /// A key of the pad: a digit, or "1" for the syllable separator.
         case key(String)
         case backspace
-        /// Pick the candidate with this text.
         case candidate(String)
-        /// Pick this reading from the alternatives, written like "ni" or "lü".
         case alternative(String)
     }
 
     enum Requirement: Equatable, Sendable {
-        /// Among the first so many candidates.
         case top(Int)
-        /// Not among the candidates at all.
         case absent
     }
 
-    /// Why a case is known to fail.
     enum Cause: String, CaseIterable, Sendable {
-        /// The word is not in the dictionary.
         case missing
-        /// The text is offered, but too far down, or the engine puts other
-        /// words together for the input.
         case ranking
-        /// Looks like a defect rather than a limit of the ranking.
         case bug
 
         var title: String {
@@ -65,13 +35,8 @@ struct RecommendationCase: Sendable, CustomTestStringConvertible {
     }
 
     var group: String
-    /// The input as written in the file.
     var input: String
-    /// The pinyin the digits of `input` stand for, where the file gives it.
     var pinyin: String?
-    /// What is typed where it is not the whole pinyin: the initials, "n h",
-    /// or a mix of initials and syllables, "ni h". `pinyin` is then the
-    /// reading of the expected text in full.
     var initials: String?
     var steps: [Step]
     var expected: String
@@ -93,10 +58,7 @@ struct RecommendationCase: Sendable, CustomTestStringConvertible {
     }
 }
 
-/// The JSON file as it is written: groups in the order of the summary, each
-/// with its cases.
 struct RecommendationCaseDocument: Decodable {
-    /// How to write a case, for whoever edits the file.
     var about: [String]?
     var groups: [Group]
 
@@ -114,9 +76,7 @@ struct RecommendationCaseDocument: Decodable {
         }
     }
 
-    /// One case, or what is wrong with it. A case that cannot be decoded
-    /// does not stop the rest of the file from loading, so each bad case is
-    /// reported by its group and input.
+    // Capture malformed entries individually so the rest of the corpus still loads.
     enum Entry: Decodable {
         case fields(Fields)
         case malformed(input: String?, problem: String)
@@ -133,17 +93,16 @@ struct RecommendationCaseDocument: Decodable {
         }
 
         static func describe(_ error: any Error) -> String {
-            func path(_ context: DecodingError.Context, _ key: (any CodingKey)? = nil) -> String {
-                // Only the part inside the case: "known.cause".
+            func pathWithinCase(_ context: DecodingError.Context, _ key: (any CodingKey)? = nil) -> String {
                 let inside = context.codingPath.drop { $0.stringValue != "known" } + (key.map { [$0] } ?? [])
                 let names = inside.map(\.stringValue)
                 return names.isEmpty ? (context.codingPath.last?.stringValue ?? "the case") : names.joined(separator: ".")
             }
             switch error {
             case DecodingError.keyNotFound(let key, let context):
-                return "\"\(path(context, key))\" is missing"
+                return "\"\(pathWithinCase(context, key))\" is missing"
             case DecodingError.typeMismatch(_, let context), DecodingError.valueNotFound(_, let context):
-                return "\"\(path(context))\" has the wrong type: \(context.debugDescription)"
+                return "\"\(pathWithinCase(context))\" has the wrong type: \(context.debugDescription)"
             case DecodingError.dataCorrupted(let context):
                 return context.debugDescription
             default:
@@ -154,21 +113,15 @@ struct RecommendationCaseDocument: Decodable {
 
     struct Fields: Decodable {
         var input: String
-        /// Only where the input is digits: the pinyin they stand for.
         var pinyin: String?
-        /// Only where the input is digits and types less than the whole
-        /// pinyin: what the digits stand for, "n h" or "ni h". The pinyin is
-        /// then the reading of the expected text in full.
         var initials: String?
         var expected: String
-        /// "top1", "top3", "top8" (any "topN") or "absent".
         var rank: String
         var known: Known?
         var note: String?
     }
 
     struct Known: Decodable {
-        /// "missing", "ranking" or "bug".
         var cause: String
         var reason: String
 
@@ -209,17 +162,9 @@ private func rejectUnknownFields(in decoder: any Decoder, known: [String]) throw
 private typealias FieldName = RecommendationCaseDocument.FieldName
 
 struct RecommendationCaseFile: Sendable {
-    /// How a file writes what the user types.
     enum Style: Sendable {
-        /// As pinyin, "ni hao", turned into keys by the key coding. Digits
-        /// are allowed too.
         case pinyin
-        /// As the digit keys of the 9-key pad, "64426", with 1 for the
-        /// separator. The pinyin can be given beside it for the reader.
         case nineKeyDigits
-        /// As digit keys too, for typing by initials: every case says in
-        /// "initials" what the digits stand for ("n h") and in "pinyin" how
-        /// the expected text is read in full.
         case nineKeyInitials
 
         var resourceName: String {
@@ -230,10 +175,8 @@ struct RecommendationCaseFile: Sendable {
             }
         }
 
-        /// Whether the input is written as the digit keys.
         var writesDigits: Bool { self != .pinyin }
 
-        /// The first line of the file's summary.
         var summaryTitle: String {
             switch self {
             case .pinyin: "9-key recommendations, cases written as pinyin (\(resourceName))"
@@ -246,10 +189,8 @@ struct RecommendationCaseFile: Sendable {
     var style = Style.pinyin
     var cases: [RecommendationCase] = []
     var groups: [String] = []
-    /// What is wrong with the file, each naming the group and the case.
     var errors: [String] = []
 
-    /// The files in the test bundle, each read once.
     static let pinyin = bundled(.pinyin)
     static let nineKey = bundled(.nineKeyDigits)
     static let initials = bundled(.nineKeyInitials)
@@ -269,15 +210,13 @@ struct RecommendationCaseFile: Sendable {
         self.errors = errors
     }
 
-    /// - Parameter syllables: The syllables pinyin may be written with. If it
-    ///   is empty the pinyin is not checked.
+    // An empty syllable set disables spelling validation for fixture-format tests.
     init(json: Data, style: Style = .pinyin, syllables: Set<String>) {
         self.style = style
         let document: RecommendationCaseDocument
         do {
             document = try JSONDecoder().decode(RecommendationCaseDocument.self, from: json)
         } catch let DecodingError.dataCorrupted(context) where context.underlyingError != nil {
-            // Not JSON at all; the underlying error says where.
             let underlying = context.underlyingError.map { ($0 as NSError).userInfo[NSDebugDescriptionErrorKey] ?? $0 }
             errors = ["not valid JSON: \(underlying.map { "\($0)" } ?? context.debugDescription)"]
             return
@@ -302,8 +241,6 @@ struct RecommendationCaseFile: Sendable {
                 groups.append(group.name)
             }
             for (offset, entry) in group.cases.enumerated() {
-                // JSON has no line numbers to point at, so a case is named by
-                // its group, its place in it and its input.
                 func place(_ input: String?) -> String {
                     "group \"\(group.name)\", case \(offset + 1)" + (input.map { " (input \"\($0)\")" } ?? "")
                 }
@@ -326,7 +263,6 @@ struct RecommendationCaseFile: Sendable {
         init(_ description: String) { self.description = description }
     }
 
-    /// Checks a decoded case and works out its key presses.
     static func makeCase(
         _ fields: RecommendationCaseDocument.Fields,
         group: String,
@@ -338,8 +274,6 @@ struct RecommendationCaseFile: Sendable {
             guard style.writesDigits else {
                 throw ParseError("\"initials\" is for the file of digit keys; here the input is what is typed")
             }
-            // The initials are what the digits type; the pinyin beside them
-            // is the reading in full, which the digits do not type.
             let spelled = try parseInput(initials, style: .pinyin, syllables: syllables)
             guard spelled == steps else {
                 throw ParseError("the initials \"\(initials)\" are typed \"\(digitForm(of: spelled))\", which is not the input")
@@ -353,7 +287,6 @@ struct RecommendationCaseFile: Sendable {
             guard style.writesDigits else {
                 throw ParseError("\"pinyin\" is for the file of digit keys; here the input is the pinyin")
             }
-            // The pinyin is for the reader, so it must say what the digits do.
             let spelled = try parseInput(pinyin, style: .pinyin, syllables: syllables)
             guard spelled == steps else {
                 throw ParseError("the pinyin \"\(pinyin)\" is typed \"\(digitForm(of: spelled))\", which is not the input")
@@ -361,7 +294,6 @@ struct RecommendationCaseFile: Sendable {
         }
         guard !fields.expected.isEmpty else { throw ParseError("no expected text") }
         if style == .nineKeyInitials {
-            // The reading in full: a whole syllable for each character.
             guard let pinyin = fields.pinyin else { throw ParseError("\"pinyin\" is missing") }
             let read = pinyin.split { $0 == " " || $0 == "'" }.map { $0.replacingOccurrences(of: "ü", with: "v") }
             for syllable in read where !syllables.isEmpty {
@@ -405,8 +337,6 @@ struct RecommendationCaseFile: Sendable {
         )
     }
 
-    /// Turns the input field into key presses and picks. Letters become
-    /// digits through the coding the input method itself uses.
     static func parseInput(
         _ input: String,
         style: Style = .pinyin,
@@ -422,8 +352,8 @@ struct RecommendationCaseFile: Sendable {
                 throw ParseError("\"\(letters)\" is pinyin; write the digit keys, and the pinyin in \"pinyin\"")
             }
             // "lve" is how lüe comes out of the ü above; the word list spells it "lue".
-            let spelling = letters.replacingOccurrences(of: "ve", with: "ue")
-            let isKnown = syllables.isEmpty || syllables.contains { $0.hasPrefix(spelling) }
+            let dictionarySpelling = letters.replacingOccurrences(of: "ve", with: "ue")
+            let isKnown = syllables.isEmpty || syllables.contains { $0.hasPrefix(dictionarySpelling) }
             guard isKnown else {
                 throw ParseError("\"\(letters)\" is not a pinyin syllable or the start of one (put spaces between syllables)")
             }
@@ -475,7 +405,6 @@ struct RecommendationCaseFile: Sendable {
         return steps
     }
 
-    /// Steps as the file of digit keys writes them: "64426 [你好] 62".
     static func digitForm(of steps: [RecommendationCase.Step]) -> String {
         var text = ""
         var lastWasKey = false
@@ -494,23 +423,17 @@ struct RecommendationCaseFile: Sendable {
     }
 }
 
-// MARK: - Running
-
-/// What the keyboard showed for one case.
 struct RecommendationOutcome: Sendable {
     var testCase: RecommendationCase
-    /// Where the expected text came among the candidates, from 1.
     var rank: Int?
-    /// The first candidates offered at the end.
     var leading: [String]
     var composition: String
-    /// Set if a pick in the input could not be made.
     var stepFailure: String?
 
     init(testCase: RecommendationCase, observation: RecommendationRun.Observation) {
         self.testCase = testCase
         rank = observation.candidates.firstIndex(of: testCase.expected).map { $0 + 1 }
-        leading = Array(observation.candidates.prefix(RecommendationRun.visibleCandidates))
+        leading = Array(observation.candidates.prefix(RecommendationRun.approximateCandidateBarCapacity))
         composition = observation.composition
         stepFailure = observation.stepFailure
     }
@@ -523,7 +446,6 @@ struct RecommendationOutcome: Sendable {
         }
     }
 
-    /// What happened, for a failure message or the summary.
     var found: String {
         if let stepFailure { return stepFailure }
         let shown = leading.isEmpty ? "no candidates" : "bar: " + leading.joined(separator: " ")
@@ -535,10 +457,8 @@ struct RecommendationOutcome: Sendable {
 enum RecommendationRun {
     static let dictionary = try? PinyinDictionary.bundled()
 
-    /// How many candidates fit in the bar without scrolling, roughly.
-    static let visibleCandidates = 8
+    static let approximateCandidateBarCapacity = 8
 
-    /// What the keyboard showed after some steps.
     struct Observation: Sendable {
         var candidates: [String]
         var composition: String
@@ -549,29 +469,18 @@ enum RecommendationRun {
     static let nineKeyOutcomes = outcomes(of: RecommendationCaseFile.nineKey)
     static let initialsOutcomes = outcomes(of: RecommendationCaseFile.initials)
 
-    /// Every case's outcome, in the file's order.
     static func outcomes(of file: RecommendationCaseFile) -> [RecommendationOutcome] {
         file.cases.compactMap { testCase in
-            observations[testCase.steps].map { RecommendationOutcome(testCase: testCase, observation: $0) }
+            observationsByDistinctKeySequence[testCase.steps].map { RecommendationOutcome(testCase: testCase, observation: $0) }
         }
     }
 
-    /// What the keyboard shows for each distinct sequence of steps in the two
-    /// files, worked out once. The files share most of their sequences (the
-    /// same typing, written as pinyin in one and as digits in the other), and
-    /// several cases look for different texts after the same typing.
-    static let observations: [[RecommendationCase.Step]: Observation] = {
+    static let observationsByDistinctKeySequence: [[RecommendationCase.Step]: Observation] = {
         let files = [RecommendationCaseFile.pinyin, .nineKey, .initials]
         let all = files.flatMap(\.cases).map(\.steps)
         let sequences = Array(Set(all))
-        // One after the other they take about ten seconds in a debug build,
-        // so they run side by side. Each gets its own mapping of the
-        // dictionary file and its own copy of the key coding: when threads
-        // share those, they spend their time contending for the reference
-        // counts and finish later than a single thread would.
-        //
-        // The threads are this function's own because the tests that wait for
-        // this value hold the threads of the shared pools while they wait.
+        // Use dedicated threads because waiting tests occupy the shared pool.
+        // Independent dictionary mappings and key coding avoid reference-count contention.
         let work = Work(count: sequences.count)
         let threads = (0..<max(1, ProcessInfo.processInfo.activeProcessorCount)).map { _ in
             Thread {
@@ -579,7 +488,7 @@ enum RecommendationRun {
                     let observation = observe(
                         sequences[position],
                         dictionary: try? PinyinDictionary.bundled(),
-                        coding: copyOfNineKeyCoding()
+                        coding: independentNineKeyCoding()
                     )
                     work.finish(position, with: observation)
                 }
@@ -590,7 +499,6 @@ enum RecommendationRun {
         return Dictionary(uniqueKeysWithValues: zip(sequences, work.wait(forThreads: threads.count)))
     }()
 
-    /// Hands out the cases to the threads and collects what they find.
     private final class Work: @unchecked Sendable {
         private let condition = NSCondition()
         private var outcomes: [Observation?]
@@ -626,15 +534,13 @@ enum RecommendationRun {
         }
     }
 
-    /// The 9-key coding, letter for letter, in storage of its own.
-    static func copyOfNineKeyCoding() -> PinyinKeyCoding {
+    static func independentNineKeyCoding() -> PinyinKeyCoding {
         let nineKey = PinyinKeyCoding.nineKey
         return PinyinKeyCoding(indexTag: nineKey.indexTag, initialsIndexTag: nineKey.initialsIndexTag) { letter in
             Character(UnicodeScalar(nineKey.code(forLetter: letter.asciiValue ?? 0)))
         }
     }
 
-    /// Types one case with the shared dictionary.
     static func run(_ testCase: RecommendationCase) -> RecommendationOutcome {
         RecommendationOutcome(testCase: testCase, observation: observe(testCase.steps))
     }
@@ -661,13 +567,12 @@ enum RecommendationRun {
                 send(.key(.backspace))
             case .candidate(let wanted):
                 guard let candidate = method.state.candidates.first(where: { $0.text == wanted }) else {
-                    let offered = method.state.candidates.prefix(visibleCandidates).map(\.text).joined(separator: " ")
+                    let offered = method.state.candidates.prefix(approximateCandidateBarCapacity).map(\.text).joined(separator: " ")
                     stepFailure = "could not pick [\(wanted)]: not offered; bar: \(offered)"
                     break steps
                 }
                 send(.candidate(candidate))
             case .alternative(let wanted):
-                // Shown with ü, whichever way the case spells it.
                 let shown = PinyinEngine.displayForm(ofSyllable: wanted)
                 guard let alternative = method.state.alternatives.first(where: { $0.text == wanted || $0.text == shown })
                 else {
@@ -687,28 +592,24 @@ enum RecommendationRun {
         )
     }
 
-    // MARK: Summary
-
     static func summary(of outcomes: [RecommendationOutcome], in file: RecommendationCaseFile) -> String {
         let groups = file.groups
         func percent(_ part: Int, _ whole: Int) -> String {
             whole == 0 ? "-" : String(format: "%3.0f%%", 100 * Double(part) / Double(whole))
         }
         func pad(_ text: String, _ width: Int) -> String {
-            // Good enough for the mostly ASCII group names.
             text.count >= width ? text : text + String(repeating: " ", count: width - text.count)
         }
         func row(_ name: String, _ outcomes: [RecommendationOutcome]) -> String {
-            // The ranking columns leave out the cases that want a text absent.
-            let ranked = outcomes.filter { $0.testCase.requirement != .absent }
+            let outcomesWithRankRequirements = outcomes.filter { $0.testCase.requirement != .absent }
             func within(_ count: Int) -> Int {
-                ranked.filter { $0.stepFailure == nil && ($0.rank ?? .max) <= count }.count
+                outcomesWithRankRequirements.filter { $0.stepFailure == nil && ($0.rank ?? .max) <= count }.count
             }
             let passing = outcomes.filter(\.passes).count
             let known = outcomes.filter { $0.testCase.known != nil }.count
-            let columns = [1, 3, visibleCandidates].map { count in
+            let columns = [1, 3, approximateCandidateBarCapacity].map { count in
                 let hits = within(count)
-                return String(format: "%4d ", hits) + percent(hits, ranked.count)
+                return String(format: "%4d ", hits) + percent(hits, outcomesWithRankRequirements.count)
             }
             return pad(name, 34) + String(format: "%5d  ", outcomes.count) + columns.joined(separator: "  ")
                 + String(format: "  %4d ", passing) + percent(passing, outcomes.count)
@@ -719,10 +620,10 @@ enum RecommendationRun {
             "",
             file.style.summaryTitle,
             "where the expected text came among the candidates",
-            "(top 1, top 3 and top \(visibleCandidates) count every case with a rank, whatever rank it asks for;",
+            "(top 1, top 3 and top \(approximateCandidateBarCapacity) count every case with a rank, whatever rank it asks for;",
             " \"as wanted\" counts the cases that got the rank they ask for, or the absence)",
             "",
-            pad("group", 34) + "cases      top 1      top 3      top \(visibleCandidates)  as wanted  known failures",
+            pad("group", 34) + "cases      top 1      top 3      top \(approximateCandidateBarCapacity)  as wanted  known failures",
         ]
         for group in groups {
             lines.append(row(group, outcomes.filter { $0.testCase.group == group }))
@@ -753,9 +654,6 @@ enum RecommendationRun {
     }
 }
 
-// MARK: - Tests
-
-/// The checks both files go through.
 enum RecommendationChecks {
     static func wellFormed(_ file: RecommendationCaseFile) {
         let name = file.style.resourceName
@@ -767,7 +665,6 @@ enum RecommendationChecks {
         for group in file.groups {
             #expect(file.cases.contains { $0.group == group }, "the group \"\(group)\" has no cases")
         }
-        // The same case twice would count twice in the summary.
         var seen: [String: RecommendationCase] = [:]
         for testCase in file.cases {
             let key = "\(testCase.steps)|\(testCase.expected)"
@@ -800,14 +697,8 @@ enum RecommendationChecks {
         }
     }
 
-    /// Prints the summary once the tests are over.
-    ///
-    /// Not while they run: `swift test` drops a piece of the output that it
-    /// reads up to the middle of a character, which happens when it gets
-    /// more at once than it reads in one go. So the summaries are written a
-    /// line at a time with a pause, which among the lines of the running
-    /// tests would leave them cut up. They are written unbuffered, since
-    /// through `print`, into a pipe, the end can be left behind at the exit.
+    // SwiftPM can truncate output at a split UTF-8 character and lose buffered output at exit.
+    // Write unbuffered lines with a pause after tests finish.
     static func printSummary(of outcomes: [RecommendationOutcome], in file: RecommendationCaseFile) {
         let summary = RecommendationRun.summary(of: outcomes, in: file)
         summaryLock.lock()
@@ -829,8 +720,6 @@ enum RecommendationChecks {
     private static let summaryLock = NSLock()
 }
 
-/// The cases for typing by initials: the digit keys pressed, with what they
-/// stand for and how the expected text is read in full.
 @Suite struct NineKeyInitialsRecommendationTests {
     @Test func caseFileIsWellFormed() {
         RecommendationChecks.wellFormed(RecommendationCaseFile.initials)
@@ -841,8 +730,7 @@ enum RecommendationChecks {
         RecommendationChecks.recommendation(RecommendationRun.initialsOutcomes[position], in: .initials)
     }
 
-    /// Always passes; it is here to print the numbers.
-    @Test func summary() {
+    @Test func printCorpusSummaryAtExit() {
         RecommendationChecks.printSummary(of: RecommendationRun.initialsOutcomes, in: .initials)
     }
 
@@ -866,7 +754,6 @@ enum RecommendationChecks {
     }
 }
 
-/// The cases whose input is the digit keys pressed on the 9-key pad.
 @Suite struct NineKeyRecommendationTests {
     @Test func caseFileIsWellFormed() {
         RecommendationChecks.wellFormed(RecommendationCaseFile.nineKey)
@@ -877,8 +764,7 @@ enum RecommendationChecks {
         RecommendationChecks.recommendation(RecommendationRun.nineKeyOutcomes[position], in: .nineKey)
     }
 
-    /// Always passes; it is here to print the numbers.
-    @Test func summary() {
+    @Test func printCorpusSummaryAtExit() {
         RecommendationChecks.printSummary(of: RecommendationRun.nineKeyOutcomes, in: .nineKey)
     }
 
@@ -890,8 +776,7 @@ enum RecommendationChecks {
             try RecommendationCaseFile.parseInput(input, style: .nineKeyDigits, syllables: syllables)
         }
         #expect(try parse("64426") == keys("64426"))
-        // 1 is the separator key.
-        #expect(try parse("94126") == keys("94126"))
+        #expect(try parse("94126") == keys("94126"), "Digit 1 encodes the syllable separator")
         #expect(try parse("64426744543 [你好]") == keys("64426744543") + [.candidate("你好")])
         #expect(try parse("64 (mi) 62") == keys("64") + [.alternative("mi")] + keys("62"))
         #expect(try parse("64426 < <") == keys("64426") + [.backspace, .backspace])
@@ -899,34 +784,33 @@ enum RecommendationChecks {
         #expect(throws: RecommendationCaseFile.ParseError.self) { try parse("94'26") }
         #expect(throws: RecommendationCaseFile.ParseError.self) { try parse("640") }
 
-        // Written back the same way.
-        for input in ["64426", "94126", "64426744543 [你好]", "64 (mi) 62", "64426 < <", "94664 (zhong) [中] 486"] {
+        let roundTripInputs = [
+            "64426", "94126", "64426744543 [你好]", "64 (mi) 62", "64426 < <", "94664 (zhong) [中] 486",
+        ]
+        for input in roundTripInputs {
             #expect(try RecommendationCaseFile.digitForm(of: parse(input)) == input)
         }
 
-        // The pinyin beside the digits has to be what the digits type.
         func load(_ entry: String) -> RecommendationCaseFile {
             let json = #"{"groups": [{"name": "g", "cases": [\#(entry)]}]}"#
             return RecommendationCaseFile(json: Data(json.utf8), style: .nineKeyDigits, syllables: syllables)
         }
-        let good = load(#"{"input": "94126", "pinyin": "xi'an", "expected": "西安", "rank": "top1"}"#)
-        #expect(good.errors.isEmpty)
-        #expect(good.cases.first?.pinyin == "xi'an")
-        #expect(good.cases.first?.steps == keys("94126"))
+        let matchingPinyin = load(#"{"input": "94126", "pinyin": "xi'an", "expected": "西安", "rank": "top1"}"#)
+        #expect(matchingPinyin.errors.isEmpty)
+        #expect(matchingPinyin.cases.first?.pinyin == "xi'an")
+        #expect(matchingPinyin.cases.first?.steps == keys("94126"))
         #expect(load(#"{"input": "64426", "expected": "你好", "rank": "top1"}"#).errors.isEmpty)
         #expect(load(#"{"input": "6442", "pinyin": "ni hao", "expected": "你好", "rank": "top1"}"#).errors
             == [#"group "g", case 1 (input "6442"): the pinyin "ni hao" is typed "64426", which is not the input"#])
         #expect(load(#"{"input": "64426", "pinyin": "ni hoa", "expected": "你好", "rank": "top1"}"#).errors.count == 1)
         #expect(load(#"{"input": "ni hao", "expected": "你好", "rank": "top1"}"#).errors.count == 1)
 
-        // Where less than the pinyin is typed, "initials" says what the
-        // digits type and the pinyin is the reading in full.
-        let short = load(#"{"input": "64", "initials": "n h", "pinyin": "ni hao", "expected": "你好", "rank": "top8"}"#)
-        #expect(short.errors.isEmpty)
-        #expect(short.cases.first?.initials == "n h")
-        #expect(short.cases.first?.pinyin == "ni hao")
-        #expect(short.cases.first?.steps == keys("64"))
-        #expect(short.cases.first?.testDescription == "[g] 64 (n h for ni hao) → 你好 (top 8)")
+        let typedInitialsWithFullPinyin = load(#"{"input": "64", "initials": "n h", "pinyin": "ni hao", "expected": "你好", "rank": "top8"}"#)
+        #expect(typedInitialsWithFullPinyin.errors.isEmpty)
+        #expect(typedInitialsWithFullPinyin.cases.first?.initials == "n h")
+        #expect(typedInitialsWithFullPinyin.cases.first?.pinyin == "ni hao")
+        #expect(typedInitialsWithFullPinyin.cases.first?.steps == keys("64"))
+        #expect(typedInitialsWithFullPinyin.cases.first?.testDescription == "[g] 64 (n h for ni hao) → 你好 (top 8)")
         #expect(load(#"{"input": "644", "initials": "ni h", "pinyin": "ni hao", "expected": "你好", "rank": "top8"}"#).errors.isEmpty)
         #expect(load(#"{"input": "944", "initials": "zh g", "expected": "中国", "rank": "top8"}"#).errors.isEmpty)
         #expect(load(#"{"input": "6414", "initials": "n'h", "expected": "你好", "rank": "top8"}"#).errors
@@ -938,7 +822,6 @@ enum RecommendationChecks {
     }
 }
 
-/// The cases whose input is written as pinyin, typed here on the 9-key pad.
 @Suite struct PinyinRecommendationTests {
     @Test func caseFileIsWellFormed() {
         RecommendationChecks.wellFormed(RecommendationCaseFile.pinyin)
@@ -949,12 +832,9 @@ enum RecommendationChecks {
         RecommendationChecks.recommendation(RecommendationRun.pinyinOutcomes[position], in: .pinyin)
     }
 
-    /// Always passes; it is here to print the numbers.
-    @Test func summary() {
+    @Test func printCorpusSummaryAtExit() {
         RecommendationChecks.printSummary(of: RecommendationRun.pinyinOutcomes, in: .pinyin)
     }
-
-    // MARK: The file format
 
     @Test func inputsBecomeKeysThroughTheNineKeyCoding() throws {
         typealias Step = RecommendationCase.Step
@@ -977,14 +857,13 @@ enum RecommendationChecks {
         #expect(try parse("ni hao shi jie [你好]") == keys("64426744543") + [.candidate("你好")])
         #expect(try parse("64 (mi) ma") == keys("64") + [.alternative("mi")] + keys("62"))
 
-        // Typos are caught rather than typed.
         #expect(throws: RecommendationCaseFile.ParseError.self) { try parse("zhogn guo") }
         #expect(throws: RecommendationCaseFile.ParseError.self) { try parse("nihao") }
         #expect(throws: RecommendationCaseFile.ParseError.self) { try parse("ni [你") }
         #expect(throws: RecommendationCaseFile.ParseError.self) { try parse("ni 1") }
     }
 
-    @Test func caseEntriesAreDecoded() throws {
+    @Test func caseEntriesDecodeInGroupOrderAndReportErrorsWithLocation() throws {
         func load(_ cases: String) -> RecommendationCaseFile {
             let json = #"{"groups": [{"name": "g", "cases": [\#(cases)]}]}"#
             return RecommendationCaseFile(json: Data(json.utf8), syllables: ["ni", "hao", "xi", "an", "xie"])
@@ -1014,7 +893,6 @@ enum RecommendationChecks {
         #expect(known.requirement == .top(3))
         #expect(known.known == .init(cause: .ranking, reason: "这些你 comes first"))
 
-        // What is wrong is said with the group, the place and the input.
         #expect(problem(#"{"input": "ni hao", "expected": "你好"}"#)
             == #"group "g", case 1 (input "ni hao"): "rank" is missing"#)
         #expect(problem(#"{"expected": "你好", "rank": "top1"}"#) == #"group "g", case 1: "input" is missing"#)
@@ -1033,7 +911,6 @@ enum RecommendationChecks {
         #expect(problem(#"{"input": "ni hao", "expected": "你好", "rank": "top1", "known": {"cause": "bug", "reason": " "}}"#)
             .contains("needs a reason"))
 
-        // A bad case leaves the others in place, and groups keep their order.
         let json = #"""
             {"about": ["x"], "groups": [
               {"name": "b", "note": "n", "cases": [{"input": "ni", "expected": "你", "rank": "top1"}, {"input": "ni"}]},
@@ -1045,7 +922,6 @@ enum RecommendationChecks {
         #expect(file.cases.map(\.input) == ["ni", "hao"])
         #expect(file.errors == [#"group "b", case 2 (input "ni"): "expected" is missing"#])
 
-        // Text that is not JSON, or not this shape, is one error and no cases.
         let broken = RecommendationCaseFile(json: Data(#"{"groups": [{"name": "g", "cases": [}"#.utf8), syllables: [])
         #expect(broken.cases.isEmpty)
         #expect(broken.errors.count == 1)
@@ -1054,13 +930,12 @@ enum RecommendationChecks {
         #expect(shapeless.errors == [#"at .groups[0]: "name" is missing"#])
     }
 
-    @Test func aKnownFailureThatFailsAndAPassAreToldApart() throws {
+    @Test func theRunnerReportsSuccessfulTypingAndUnavailableCandidatePicks() throws {
         func make(_ input: String, _ expected: String, _ rank: String) throws -> RecommendationCase {
             let json = try JSONSerialization.data(withJSONObject: ["input": input, "expected": expected, "rank": rank])
             let fields = try JSONDecoder().decode(RecommendationCaseDocument.Fields.self, from: json)
             return try RecommendationCaseFile.makeCase(fields, group: "g", syllables: [])
         }
-        // The runner itself: one case that holds, one that cannot.
         let outcome = RecommendationRun.run(try make("ni hao", "你好", "top1"))
         #expect(outcome.passes)
         #expect(outcome.rank == 1)

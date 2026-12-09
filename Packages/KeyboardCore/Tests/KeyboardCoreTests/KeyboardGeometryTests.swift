@@ -32,11 +32,12 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
     let frames = frames(.letters)
     let a = try #require(frames.first { $0.key.action == .character("a") })
     let l = try #require(frames.first { $0.key.action == .character("l") })
+    let keyWidth = size.width / 10
+    let expectedVisualInset = keyWidth / 2 + spacing.width / 2
     #expect(a.touchFrame.minX == 0)
     #expect(l.touchFrame.maxX == size.width)
-    // Half a key of margin on each side, plus half the key spacing.
-    #expect(a.visualFrame.minX == 23)
-    #expect(l.visualFrame.maxX == size.width - 23)
+    #expect(a.visualFrame.minX == expectedVisualInset)
+    #expect(l.visualFrame.maxX == size.width - expectedVisualInset)
 }
 
 @Test func spaceFillsTheBottomRow() throws {
@@ -61,8 +62,6 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
     #expect(isTiled(by: frames))
 }
 
-/// A 9-key pad: a column of function keys on each side of a 3 by 3 block of
-/// keys with two labels, a return key two rows tall, and a wide space bar.
 @Test func gridLayoutPlacesAPadWithSideColumnsAndTallKeys() throws {
     func pad(_ digit: String, _ letters: String, column: Double, row: Double) -> KeyPlacement {
         KeyPlacement(
@@ -96,10 +95,10 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
     #expect(returnKey.touchFrame == CGRect(x: 350, y: 108, width: 50, height: 108))
 }
 
-// MARK: - Which key a touch presses
-
-/// Roughly what follows "tha": mostly "t" for "that", sometimes "n" for "than".
 private let weightsAfterTha: [Character: Double] = ["t": 0.75, "n": 0.23, "i": 0.02]
+private let outOfRangeWeight: [Character: Double] = ["t": 50]
+private let invalidWeights: [Character: Double] = ["t": .nan, "y": -5]
+private let maxWeightForAllLetters = Dictionary(uniqueKeysWithValues: "qwertyuiopasdfghjklzxcvbnm".map { ($0, 1.0) })
 
 private func key(at point: CGPoint, weights: [Character: Double] = [:], in frames: [KeyFrame]) -> KeyAction? {
     KeyboardGeometry.keyIndex(at: point, in: frames, characterWeights: weights).map { frames[$0].key.action }
@@ -109,9 +108,7 @@ private func touchFrame(of key: KeyAction, in frames: [KeyFrame]) throws -> CGRe
     try #require(frames.first { $0.key.action == key }).touchFrame
 }
 
-/// The area that presses each key, measured by trying a touch in the middle
-/// of every two-point square. Key edges fall on even points, so an area that
-/// follows them comes out exact.
+// Key edges fall on even coordinates, so sampling 2x2 odd-coordinate centers measures areas exactly.
 private func touchAreas(weights: [Character: Double], in frames: [KeyFrame], size: CGSize = size) -> [KeyAction: Int] {
     var areas: [KeyAction: Int] = [:]
     for x in stride(from: 1, to: size.width, by: 2) {
@@ -145,19 +142,17 @@ private func touchAreas(weights: [Character: Double], in frames: [KeyFrame], siz
     let r = try touchFrame(of: .character("r"), in: frames)
     let g = try touchFrame(of: .character("g"), in: frames)
 
-    // A fifth of a key into "y", "r" and the row below.
-    let intoY = CGPoint(x: y.minX + y.width * 0.2, y: y.midY)
-    let intoR = CGPoint(x: r.maxX - r.width * 0.2, y: r.midY)
-    let intoG = CGPoint(x: t.midX, y: g.minY + g.height * 0.2)
-    #expect(key(at: intoY, in: frames) == .character("y"))
-    #expect(key(at: intoY, weights: weightsAfterTha, in: frames) == .character("t"))
-    #expect(key(at: intoR, weights: weightsAfterTha, in: frames) == .character("t"))
-    #expect(key(at: intoG, in: frames) == .character("g"))
-    #expect(key(at: intoG, weights: weightsAfterTha, in: frames) == .character("t"))
+    let oneFifthIntoY = CGPoint(x: y.minX + y.width * 0.2, y: y.midY)
+    let oneFifthIntoR = CGPoint(x: r.maxX - r.width * 0.2, y: r.midY)
+    let oneFifthIntoG = CGPoint(x: t.midX, y: g.minY + g.height * 0.2)
+    #expect(key(at: oneFifthIntoY, in: frames) == .character("y"))
+    #expect(key(at: oneFifthIntoY, weights: weightsAfterTha, in: frames) == .character("t"))
+    #expect(key(at: oneFifthIntoR, weights: weightsAfterTha, in: frames) == .character("t"))
+    #expect(key(at: oneFifthIntoG, in: frames) == .character("g"))
+    #expect(key(at: oneFifthIntoG, weights: weightsAfterTha, in: frames) == .character("t"))
 
-    // Not as far as a third of a key.
-    let furtherIntoY = CGPoint(x: y.minX + y.width / 3, y: y.midY)
-    #expect(key(at: furtherIntoY, weights: weightsAfterTha, in: frames) == .character("y"))
+    let oneThirdIntoY = CGPoint(x: y.minX + y.width / 3, y: y.midY)
+    #expect(key(at: oneThirdIntoY, weights: weightsAfterTha, in: frames) == .character("y"))
 }
 
 @Test func likelyLetterGetsMoreThanTwiceTheAreaOfItsNeighbor() throws {
@@ -168,10 +163,10 @@ private func touchAreas(weights: [Character: Double], in frames: [KeyFrame], siz
     let areas = touchAreas(weights: weightsAfterTha, in: frames)
     let t = try #require(areas[.character("t")])
     let y = try #require(areas[.character("y")])
+    let totalCoveredArea = areas.values.reduce(0, +)
     #expect(t > 2 * y)
     #expect(Double(t) > 1.5 * Double(try #require(even[.character("t")])))
-    // Every point still presses a key.
-    #expect(areas.values.reduce(0, +) == Int(size.width * size.height))
+    #expect(totalCoveredArea == Int(size.width * size.height))
 }
 
 @Test func englishWeightsGrowTheLikelyLetter() throws {
@@ -183,36 +178,31 @@ private func touchAreas(weights: [Character: Double], in frames: [KeyFrame], siz
 @Test(arguments: [
     weightsAfterTha,
     ["t": 1],
-    // A weight is at most 1, so one out of range reaches no further.
-    ["t": 50],
-    // NaN and negative weights behave as zero rather than corrupting hit-testing.
-    ["t": .nan, "y": -5],
-    Dictionary(uniqueKeysWithValues: "qwertyuiopasdfghjklzxcvbnm".map { ($0, 1.0) }),
+    outOfRangeWeight,
+    invalidWeights,
+    maxWeightForAllLetters,
 ])
-func middleOfEveryKeyStillPressesIt(weights: [Character: Double]) {
+func visualCenterOfEveryKeyStillPressesIt(weights: [Character: Double]) {
     let frames = frames(.letters, showsGlobe: true)
     for frame in frames {
-        // The middle of what is drawn, which for the outer keys of a row is
-        // not the middle of what can be touched.
-        let middle = CGPoint(x: frame.visualFrame.midX, y: frame.visualFrame.midY)
-        #expect(key(at: middle, weights: weights, in: frames) == frame.key.action)
+        let visualCenter = CGPoint(x: frame.visualFrame.midX, y: frame.visualFrame.midY)
+        #expect(key(at: visualCenter, weights: weights, in: frames) == frame.key.action)
     }
 }
 
 @Test func weightsLeaveOtherKeysTheirWholeTouchFrame() throws {
     let frames = frames(.letters, showsGlobe: true)
-    // Every letter as likely as can be, so each reaches as far as it ever does.
-    let weights = Dictionary(uniqueKeysWithValues: "qwertyuiopasdfghjklzxcvbnm".map { ($0, 1.0) })
-    let areas = touchAreas(weights: weights, in: frames)
+    let areas = touchAreas(weights: maxWeightForAllLetters, in: frames)
     for frame in frames {
         if case .character = frame.key.action { continue }
         #expect(areas[frame.key.action] == Int(frame.touchFrame.width * frame.touchFrame.height))
     }
-    // Right at the edge of shift, beside "z".
     let shift = try touchFrame(of: .shift, in: frames)
-    #expect(key(at: CGPoint(x: shift.maxX - 0.5, y: shift.midY), weights: ["z": 1], in: frames) == .shift)
+    let shiftEdgeBesideZ = CGPoint(x: shift.maxX - 0.5, y: shift.midY)
+    #expect(key(at: shiftEdgeBesideZ, weights: ["z": 1], in: frames) == .shift)
     let space = try touchFrame(of: .space, in: frames)
-    #expect(key(at: CGPoint(x: space.midX, y: space.minY + 0.5), weights: ["b": 1, "n": 1], in: frames) == .space)
+    let spaceTopEdge = CGPoint(x: space.midX, y: space.minY + 0.5)
+    #expect(key(at: spaceTopEdge, weights: ["b": 1, "n": 1], in: frames) == .space)
 }
 
 @Test func equallyLikelyLettersKeepTheirOwnTouches() throws {
@@ -224,9 +214,8 @@ func middleOfEveryKeyStillPressesIt(weights: [Character: Double]) {
     #expect(key(at: CGPoint(x: y.minX, y: y.midY), weights: weights, in: frames) == .character("y"))
 }
 
-@Test func weightsDoNotMoveFrames() {
+@Test func letterWeightsDoNotAffectNumbersPage() {
     let frames = frames(.numbers)
-    // The numbers page has no letters, so letter weights change nothing.
     for frame in frames {
         let middle = CGPoint(x: frame.touchFrame.midX, y: frame.touchFrame.midY)
         #expect(key(at: middle, weights: weightsAfterTha, in: frames) == frame.key.action)

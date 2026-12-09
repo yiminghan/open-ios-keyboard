@@ -3,9 +3,7 @@ import Foundation
 import Testing
 @testable import KeyboardCore
 
-/// Types on the Chinese 9-key pad through a session, applying the edits to a
-/// fake host the way the keyboard extension does. Uses the shipped dictionary.
-private final class PadTypist {
+private final class SessionPadTypist {
     let session: KeyboardSession
     var host = FakeHost()
     private var time = 0.0
@@ -26,7 +24,6 @@ private final class PadTypist {
         }
     }
 
-    /// Presses the digit keys for some pinyin; "'" is the separator key.
     func type(_ pinyin: String) {
         for letter in pinyin {
             press(.character(letter == "'" ? "1" : nineKeyDigits(String(letter))))
@@ -50,10 +47,8 @@ private final class PadTypist {
     }
 }
 
-// MARK: - Composing
-
 @Test func digitsComposeAndShowTheirPinyin() throws {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     #expect(typist.state.composition == nil)
     #expect(typist.state.showsCandidateBar)
 
@@ -75,7 +70,7 @@ private final class PadTypist {
 }
 
 @Test func pickingAShorterCandidateKeepsComposingTheRest() throws {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     typist.type("nihaoshijie")
     #expect(typist.host.markedText == "ni'hao'shi'jie")
     #expect(typist.candidates.first == "你好世界")
@@ -95,8 +90,8 @@ private final class PadTypist {
     #expect(typist.host.text.count == 4)
 }
 
-@Test func spaceCommitsTheFirstCandidateAndReturnThePinyin() {
-    let typist = PadTypist()
+@Test func spaceAndReturnCommitCompositionOrTypeDirectlyWhenIdle() {
+    let typist = SessionPadTypist()
     typist.type("nihao")
     typist.press(.space)
     #expect(typist.host.text == "你好")
@@ -106,13 +101,12 @@ private final class PadTypist {
     #expect(typist.host.text == "你好nihao")
     #expect(typist.host.markedText == "")
 
-    // With nothing composed they type themselves.
     typist.press(.space, .return)
     #expect(typist.host.text == "你好nihao \n")
 }
 
 @Test func backspaceTakesBackTheLastDigitBeforeTheHostsText() {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     typist.type("wo")
     typist.press(.space)
     typist.type("nihao")
@@ -132,8 +126,8 @@ private final class PadTypist {
     #expect(typist.host.text == "")
 }
 
-@Test func theOneKeySeparatesSyllables() {
-    let typist = PadTypist()
+@Test func theOneKeyInsertsASeparatorThatBackspaceCanRemove() {
+    let typist = SessionPadTypist()
     typist.type("xian")
     #expect(typist.host.markedText == "xiao" || typist.host.markedText == "xian")
     typist.press(.custom(PinyinNineKeyInputMethod.clearKey))
@@ -146,7 +140,6 @@ private final class PadTypist {
     #expect(typist.host.markedText == "xi'an")
     #expect(typist.candidates.first == "西安")
 
-    // Backspace takes the separator back like a digit.
     typist.press(.backspace, .backspace)
     #expect(typist.host.markedText.hasSuffix("'"))
     typist.press(.backspace)
@@ -155,7 +148,7 @@ private final class PadTypist {
 }
 
 @Test func uUmlautIsShownButCommittedAsV() {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     typist.type("nvhai")
     #expect(typist.host.markedText == "nü'hai")
     #expect(typist.candidates.first == "女孩")
@@ -164,19 +157,16 @@ private final class PadTypist {
 }
 
 @Test func compositionStopsGrowingAtItsLimit() {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     for _ in 0..<60 { typist.press(.character("6")) }
     let letters = typist.host.markedText.filter { $0 != "'" }
     #expect(letters.count == PinyinNineKeyInputMethod.maximumCodes)
 }
 
-// MARK: - Alternatives
-
-@Test func alternativesAreTheReadingsOfTheNextSyllable() throws {
-    let typist = PadTypist()
+@Test func alternativesShowSyllablesBeforeInitialsAndAdvanceAfterPinning() throws {
+    let typist = SessionPadTypist()
     #expect(typist.alternatives.isEmpty)
     typist.type("nihao")
-    // The syllables the first digits can be, then the initials.
     #expect(typist.alternatives == ["ni", "mi", "o", "n", "m"])
 
     try typist.pickAlternative("mi")
@@ -184,7 +174,6 @@ private final class PadTypist {
     #expect(typist.candidates.first == "米高")
     #expect(!typist.candidates.contains("你好"))
     #expect(!typist.candidates.contains("你"))
-    // The list moves on to the syllable after the chosen one.
     #expect(typist.alternatives.contains("hao"))
     #expect(typist.alternatives.contains("gao"))
     #expect(!typist.alternatives.contains("mi"))
@@ -195,7 +184,6 @@ private final class PadTypist {
     #expect(typist.candidates.contains("米"))
     #expect(typist.candidates.allSatisfy { !$0.hasPrefix("你") })
 
-    // Committing the pinned syllable leaves the other pinned.
     try typist.pick("米")
     #expect(typist.host.text == "米")
     #expect(typist.host.markedText == "hao")
@@ -204,7 +192,7 @@ private final class PadTypist {
 }
 
 @Test func theStartOfASyllableCanBeChosenAndKeepsHoldingAsDigitsFollow() throws {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     typist.type("zh")
     #expect(typist.alternatives == ["yi", "xi", "zi", "zh", "y", "z", "w", "x"])
     #expect(typist.candidates.first == "一")
@@ -217,12 +205,12 @@ private final class PadTypist {
     typist.type("e")
     #expect(typist.host.markedText == "zhe")
     #expect(typist.candidates.first == "这")
-    #expect(!typist.candidates.contains("些"))  // xie is the same digits
+    #expect(!typist.candidates.contains("些"), "Pinning zh excludes xie on the same digits")
     #expect(typist.alternatives.first == "zhe")
 }
 
 @Test func backspaceDropsAChoiceItCutsInto() throws {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     typist.type("nihao")
     try typist.pickAlternative("mi")
     typist.press(.backspace, .backspace, .backspace)
@@ -236,25 +224,22 @@ private final class PadTypist {
 }
 
 @Test func umlautReadingsAreShownWithTheUmlaut() throws {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     typist.type("lv")
     #expect(typist.alternatives.contains("lü"))
     try typist.pickAlternative("lü")
     #expect(typist.host.markedText == "lü")
     #expect(typist.candidates.prefix(3).contains("绿"))
-    #expect(!typist.candidates.contains("路"))  // lu is the same digits
+    #expect(!typist.candidates.contains("路"), "Pinning lü excludes lu on the same digits")
 }
 
-// MARK: - Punctuation and pages
-
-@Test func punctuationKeysTypeChinesePunctuation() throws {
-    let typist = PadTypist()
+@Test func punctuationKeysCommitAnyCompositionThenTypeChinesePunctuation() throws {
+    let typist = SessionPadTypist()
     #expect(typist.key(.character("，")) != nil)
     #expect(typist.key(.character("。")) != nil)
     typist.press(.character("，"))
     #expect(typist.host.text == "，")
 
-    // While composing, punctuation first commits the best candidates.
     typist.type("nihaoshijie")
     #expect(typist.key(.character("。")) == nil)
     typist.press(.page(.symbols))
@@ -263,8 +248,8 @@ private final class PadTypist {
     #expect(typist.host.text == "，你好世界！")
 }
 
-@Test func theOneKeyOffersPunctuationWhenNothingIsComposed() throws {
-    let typist = PadTypist()
+@Test func theOneKeyOffersPunctuationUntilAnotherKeyIsPressed() throws {
+    let typist = SessionPadTypist()
     typist.press(.character("1"))
     #expect(typist.state.composition == nil)
     #expect(typist.candidates.prefix(4) == ["，", "。", "？", "！"])
@@ -272,7 +257,6 @@ private final class PadTypist {
     #expect(typist.host.text == "？")
     #expect(typist.candidates.isEmpty)
 
-    // Any other key puts the list away.
     typist.press(.character("1"))
     #expect(!typist.candidates.isEmpty)
     typist.press(.backspace)
@@ -281,7 +265,7 @@ private final class PadTypist {
 }
 
 @Test func numberAndSymbolPagesTypeDirectly() {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     typist.press(.page(.numbers))
     #expect(typist.key(.character("0")) != nil)
     typist.press(.character("2"), .character("0"), .character("."), .character("5"), .space)
@@ -295,13 +279,9 @@ private final class PadTypist {
     #expect(typist.host.markedText == "wo")
 }
 
-// MARK: - Layout
-
 private let size = CGSize(width: 390, height: 216)
 
-/// Whether the keys, and the room for the alternatives, cover the keyboard
-/// exactly.
-private func isTiled(_ layout: KeyboardLayout) -> Bool {
+private func keysAndAlternativesTileTheKeyboard(_ layout: KeyboardLayout) -> Bool {
     var frames = layout.keys.map(\.touchFrame)
     if let alternatives = layout.alternativesFrame { frames.append(alternatives) }
     let bounds = CGRect(x: 0, y: 0, width: layout.columns, height: layout.rows)
@@ -314,11 +294,11 @@ private func isTiled(_ layout: KeyboardLayout) -> Bool {
         && !overlaps
 }
 
-@Test func thePadHasNineKeysWithFunctionKeysAround() throws {
-    let typist = PadTypist()
+@Test func thePadHasThreeEqualDigitColumnsWithFunctionKeysAround() throws {
+    let typist = SessionPadTypist()
     let layout = typist.state.layout
     #expect(layout.rows == 4)
-    #expect(isTiled(layout))
+    #expect(keysAndAlternativesTileTheKeyboard(layout))
 
     let five = try #require(typist.key(.character("5")))
     #expect(five.label == .text("JKL"))
@@ -333,7 +313,6 @@ private func isTiled(_ layout: KeyboardLayout) -> Bool {
     #expect(typist.key(.nextInputMode) == nil)
     #expect(typist.key(.globe) == nil)
 
-    // The digit keys are the same size, in three columns.
     let frames = KeyboardGeometry.frames(for: layout, in: size, keySpacing: .zero)
     let digits = frames.filter { $0.key.secondaryLabel != nil }
     #expect(digits.count == 9)
@@ -344,11 +323,11 @@ private func isTiled(_ layout: KeyboardLayout) -> Bool {
 
 @Test(arguments: [false, true], [false, true])
 func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) {
-    let typist = PadTypist(languages: hasSwitch ? [SimplifiedChinese(), English()] : [SimplifiedChinese()])
+    let typist = SessionPadTypist(languages: hasSwitch ? [SimplifiedChinese(), English()] : [SimplifiedChinese()])
     typist.session.traits.showsGlobeKey = showsGlobe
     for page in [KeyboardPage.numbers, .symbols, .letters] {
         typist.press(.page(page))
-        #expect(isTiled(typist.state.layout))
+        #expect(keysAndAlternativesTileTheKeyboard(typist.state.layout))
     }
     #expect((typist.key(.nextInputMode) != nil) == hasSwitch)
     #expect((typist.key(.globe) != nil) == showsGlobe)
@@ -356,11 +335,11 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
         #expect(typist.key(.nextInputMode)?.label == .text("EN"))
     }
     typist.type("ni")
-    #expect(isTiled(typist.state.layout))
+    #expect(keysAndAlternativesTileTheKeyboard(typist.state.layout))
 }
 
-@Test func composingSwapsThePunctuationColumnForTheAlternatives() throws {
-    let typist = PadTypist()
+@Test func composingReplacesPunctuationWithAlternativesAndKeepsDigitFrames() throws {
+    let typist = SessionPadTypist()
     let idle = typist.state.layout
     #expect(idle.alternativesFrame == nil)
     #expect(KeyboardGeometry.alternativesFrame(for: idle, in: size, keySpacing: .zero) == nil)
@@ -369,7 +348,7 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
     let composing = typist.state.layout
     let column = try #require(composing.alternativesFrame)
     #expect(column.minX == 0 && column.minY == 0 && column.height == 3)
-    #expect(isTiled(composing))
+    #expect(keysAndAlternativesTileTheKeyboard(composing))
     #expect(!composing.hasSameStructure(as: idle))
     #expect(typist.key(.character("，")) == nil)
     #expect(typist.key(.custom(PinyinNineKeyInputMethod.clearKey)) != nil)
@@ -380,7 +359,6 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
     ))
     #expect(frame == CGRect(x: 3, y: 5, width: 52.5, height: 152))
 
-    // The digit keys do not move, so typing on is not disturbed.
     let digit = { (layout: KeyboardLayout) in layout.keys.first { $0.key.action == .character("5") }?.frame }
     #expect(digit(idle) == digit(composing))
     typist.type("hao")
@@ -388,7 +366,7 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
 }
 
 @Test func theReturnKeyNamesTheHostsAction() {
-    let typist = PadTypist()
+    let typist = SessionPadTypist()
     typist.session.traits.returnKeyType = .search
     #expect(typist.key(.return)?.label == .text("搜索"))
     #expect(typist.key(.return)?.style == .prominent)
@@ -396,12 +374,9 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
     #expect(typist.key(.return)?.label == .text("发送"))
 }
 
-// MARK: - The host changing under the composition
-
-@Test func theHostsReportsOfTheKeyboardsOwnEditsKeepTheComposition() throws {
-    let typist = PadTypist()
+@Test func hostEchoesKeepCompositionWithOrWithoutMarkedTextEvenOneEditBehind() throws {
+    let typist = SessionPadTypist()
     typist.type("nihaoshijie")
-    // Hosts differ in whether the text before the cursor includes marked text.
     #expect(typist.session.contextDidChange("") == [])
     #expect(typist.session.contextDidChange("ni'hao'shi'jie") == [])
     #expect(typist.host.markedText == "ni'hao'shi'jie")
@@ -409,23 +384,20 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
     try typist.pick("你好")
     #expect(typist.session.contextDidChange("你好") == [])
     #expect(typist.session.contextDidChange("你好shi'jie") == [])
-    // A report that is one edit behind is still the keyboard's own.
     #expect(typist.session.contextDidChange("ni'hao'shi'jie") == [])
     #expect(typist.state.composition?.text == "shi'jie")
     typist.press(.space)
     #expect(typist.host.text == "你好世界")
 }
 
-@Test func movingTheCursorDropsTheComposition() throws {
-    let typist = PadTypist()
+@Test func movingTheCursorClearsCompositionAfterTheHostCommitsMarkedText() throws {
+    let typist = SessionPadTypist()
     typist.press(.character("，"))
     typist.type("nihao")
     #expect(typist.state.composition != nil)
 
-    // The user taps elsewhere: the host commits the marked text as it is and
-    // reports different text before the cursor. Nothing is left to commit
-    // later, and the host's text is not touched.
-    typist.host.text = "，ni'hao"
+    let textCommittedByHost = "，ni'hao"
+    typist.host.text = textCommittedByHost
     typist.host.markedText = ""
     #expect(typist.session.contextDidChange("") == [])
     #expect(typist.state.composition == nil)
@@ -433,7 +405,6 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
     #expect(typist.alternatives.isEmpty)
     #expect(typist.state.layout.alternativesFrame == nil)
 
-    // Typing starts a new composition at the new place.
     typist.host.text = ""
     typist.type("wo")
     #expect(typist.host.markedText == "wo")
@@ -442,7 +413,7 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
 }
 
 @Test func switchingAwayCommitsThePinyin() {
-    let typist = PadTypist(languages: [SimplifiedChinese(), English()])
+    let typist = SessionPadTypist(languages: [SimplifiedChinese(), English()])
     typist.type("nihao")
     typist.press(.nextInputMode)
     #expect(typist.session.activeMode.id == InputModeID(language: "en", keyboardType: "qwerty"))
@@ -455,8 +426,6 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
     #expect(typist.host.text == "nihaowo")
     #expect(typist.state.composition == nil)
 }
-
-// MARK: - Without the dictionary
 
 @Test func theShippedDictionaryLoads() {
     #expect(PinyinDictionary.bundledURL != nil)

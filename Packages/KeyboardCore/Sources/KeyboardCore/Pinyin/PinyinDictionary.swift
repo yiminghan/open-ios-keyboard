@@ -1,17 +1,12 @@
 import Foundation
 
-/// How pinyin letters are typed on a keyboard: the code a key sends for each
-/// letter. The dictionary has one index per coding, sorted by the entries'
-/// codes, and everything else (`PinyinEngine`) works in codes without knowing
-/// which coding they came from.
+/// The code a key sends for each pinyin letter; `PinyinEngine` works only in codes.
 public struct PinyinKeyCoding: Sendable {
-    /// The index section built for this coding by `Tools/pinyin/build_dictionary.py`.
     public let indexTag: String
-    /// The section sorted by the entries' initials in this coding, for
-    /// typing a word by the first letter of each syllable.
     public let initialsIndexTag: String
-    /// The code for each letter, "a" to "z".
     let codes: [UInt8]
+
+    private static let letterA = UInt8(ascii: "a")
 
     init(indexTag: String, initialsIndexTag: String, code: (Character) -> Character) {
         self.indexTag = indexTag
@@ -20,54 +15,65 @@ public struct PinyinKeyCoding: Sendable {
     }
 
     func code(forLetter letter: UInt8) -> UInt8 {
-        let index = Int(letter) - 97
+        let index = Int(letter) - Int(Self.letterA)
         return codes.indices.contains(index) ? codes[index] : 0
     }
 
-    /// A letter to show for a code that could not be read as pinyin.
     func placeholderLetter(forCode code: UInt8) -> UInt8 {
-        codes.firstIndex(of: code).map { UInt8(97 + $0) } ?? code
+        codes.firstIndex(of: code).map { Self.letterA + UInt8($0) } ?? code
     }
 
-    /// A 9-key pad: "2" for a, b and c, up to "9" for w, x, y and z.
     public static let nineKey = PinyinKeyCoding(indexTag: "IX9K", initialsIndexTag: "IN9K") { letter in
-        let keys: [(Character, String)] = [
+        let keys: [(digit: Character, letters: String)] = [
             ("2", "abc"), ("3", "def"), ("4", "ghi"), ("5", "jkl"),
             ("6", "mno"), ("7", "pqrs"), ("8", "tuv"), ("9", "wxyz"),
         ]
-        return keys.first { $0.1.contains(letter) }?.0 ?? letter
+        return keys.first { $0.letters.contains(letter) }?.digit ?? letter
     }
 }
 
-/// The pinyin word list, read straight from a file mapped into memory.
-///
-/// Nothing is parsed or copied when it is opened: lookups binary-search the
-/// file's sorted index, and only the pages they touch are ever loaded. The
-/// format is described in `Tools/pinyin/build_dictionary.py`, which builds
-/// the file.
+/// Memory-mapped and never parsed: lookups binary-search the sorted indexes.
+/// Format (little-endian) is documented in `Tools/pinyin/build_dictionary.py`.
 public final class PinyinDictionary: @unchecked Sendable {
     public enum LoadError: Error, Equatable {
         case missingResource
         case malformed(String)
     }
 
-    // Immutable after `init`, and `base` points into `data`, which stays
-    // mapped as long as this object lives.
+    private enum Header {
+        static let magic = Data("OKPD".utf8)
+        static let versionOffset = 4
+        static let sectionCountOffset = 6
+        static let totalWeightOffset = 8
+        static let size = 16
+        static let sectionEntrySize = 12
+    }
+
+    private enum SectionTag {
+        static let syllables = "SYLL"
+        static let entries = "ENTR"
+    }
+
+    private enum SyllableField {
+        static let letterCount = 6
+        static let flags = 7
+        static let weight = 8
+        static let hasNoVowelFlag: UInt8 = 1
+    }
+
+    // `base` points into `data`, which stays mapped for this object's lifetime.
     private let data: NSData
     private let base: UnsafeRawPointer
     private let sections: [String: Range<Int>]
 
     public let syllableCount: Int
-    /// The summed weight of every entry, for turning weights into probabilities.
     public let totalWeight: Double
 
     private static let syllableSize = 12
     static let recordSize = 12
     static let initialsRecordSize = 12
-    /// The format written by `Tools/pinyin/build_dictionary.py`.
     static let formatVersion: UInt16 = 2
 
-    /// The dictionary the keyboard ships with.
     public static var bundledURL: URL? {
         Bundle.module.url(forResource: "pinyin", withExtension: "dict")
     }
@@ -81,20 +87,21 @@ public final class PinyinDictionary: @unchecked Sendable {
         data = try NSData(contentsOf: url, options: .alwaysMapped)
         base = data.bytes
         let length = data.length
-        guard length >= 16, data.subdata(with: NSRange(location: 0, length: 4)) == Data("OKPD".utf8) else {
+        guard length >= Header.size,
+              data.subdata(with: NSRange(location: 0, length: Header.magic.count)) == Header.magic else {
             throw LoadError.malformed("not a pinyin dictionary")
         }
-        let version = base.loadUnaligned(fromByteOffset: 4, as: UInt16.self)
+        let version = base.loadUnaligned(fromByteOffset: Header.versionOffset, as: UInt16.self)
         guard version == Self.formatVersion else { throw LoadError.malformed("unknown version \(version)") }
-        let sectionCount = Int(base.loadUnaligned(fromByteOffset: 6, as: UInt16.self))
-        totalWeight = base.loadUnaligned(fromByteOffset: 8, as: Double.self)
-        guard length >= 16 + 12 * sectionCount, totalWeight > 0 else {
+        let sectionCount = Int(base.loadUnaligned(fromByteOffset: Header.sectionCountOffset, as: UInt16.self))
+        totalWeight = base.loadUnaligned(fromByteOffset: Header.totalWeightOffset, as: Double.self)
+        guard length >= Header.size + Header.sectionEntrySize * sectionCount, totalWeight > 0 else {
             throw LoadError.malformed("truncated header")
         }
 
         var sections: [String: Range<Int>] = [:]
         for index in 0..<sectionCount {
-            let entry = 16 + 12 * index
+            let entry = Header.size + Header.sectionEntrySize * index
             let tag = String(decoding: UnsafeRawBufferPointer(start: base + entry, count: 4), as: UTF8.self)
             let offset = Int(base.loadUnaligned(fromByteOffset: entry + 4, as: UInt32.self))
             let size = Int(base.loadUnaligned(fromByteOffset: entry + 8, as: UInt32.self))
@@ -102,44 +109,40 @@ public final class PinyinDictionary: @unchecked Sendable {
             sections[tag] = offset..<(offset + size)
         }
         self.sections = sections
-        guard let syllables = sections["SYLL"], sections["ENTR"] != nil else {
+        guard let syllables = sections[SectionTag.syllables], sections[SectionTag.entries] != nil else {
             throw LoadError.malformed("missing sections")
         }
         syllableCount = syllables.count / Self.syllableSize
     }
 
-    // MARK: - Syllables
+    private func syllableRecord(_ id: Int) -> UnsafeRawPointer {
+        base + sections[SectionTag.syllables]!.lowerBound + id * Self.syllableSize
+    }
 
-    /// The letters of a syllable, with "v" for ü.
     func letters(ofSyllable id: Int) -> UnsafeRawBufferPointer {
-        let record = base + sections["SYLL"]!.lowerBound + id * Self.syllableSize
-        return UnsafeRawBufferPointer(start: record, count: Int(record.load(fromByteOffset: 6, as: UInt8.self)))
+        let record = syllableRecord(id)
+        return UnsafeRawBufferPointer(
+            start: record,
+            count: Int(record.load(fromByteOffset: SyllableField.letterCount, as: UInt8.self))
+        )
     }
 
-    /// Whether the syllable has no vowel, like "n", "ng" and "hng".
     func syllableHasNoVowel(_ id: Int) -> Bool {
-        let record = base + sections["SYLL"]!.lowerBound + id * Self.syllableSize
-        return record.load(fromByteOffset: 7, as: UInt8.self) & 1 != 0
+        syllableRecord(id).load(fromByteOffset: SyllableField.flags, as: UInt8.self) & SyllableField.hasNoVowelFlag != 0
     }
 
-    /// The summed weight of the single characters read as this syllable.
     func weight(ofSyllable id: Int) -> Float {
-        let record = base + sections["SYLL"]!.lowerBound + id * Self.syllableSize
-        return record.loadUnaligned(fromByteOffset: 8, as: Float.self)
+        syllableRecord(id).loadUnaligned(fromByteOffset: SyllableField.weight, as: Float.self)
     }
 
-    /// Every syllable, in the dictionary's (alphabetical) order.
     public var syllables: [String] {
         (0..<syllableCount).map { String(decoding: letters(ofSyllable: $0), as: UTF8.self) }
     }
 
-    // MARK: - Index
-
-    /// The index for a key coding, or `nil` if the file was built without it.
+    /// `nil` if the file was built without this coding's index. A missing
+    /// initials section only disables lookup by initials.
     public func index(for coding: PinyinKeyCoding) -> PinyinIndex? {
-        guard let records = sections[coding.indexTag], let entries = sections["ENTR"] else { return nil }
-        // Without the initials section the index still works; it only
-        // cannot find words by their initials.
+        guard let records = sections[coding.indexTag], let entries = sections[SectionTag.entries] else { return nil }
         let initials = sections[coding.initialsIndexTag]
         return PinyinIndex(
             dictionary: self,
@@ -154,21 +157,43 @@ public final class PinyinDictionary: @unchecked Sendable {
     }
 }
 
-/// The dictionary's entries in the order of their codes under one key coding:
-/// all entries typed with the same codes sit together, heaviest first.
+/// Entries sorted by key under one coding; equal keys form one run, heaviest first.
 public struct PinyinIndex: @unchecked Sendable {
-    /// One entry, as far as the index describes it.
     struct Record {
         var entryOffset: Int
-        /// How common the entry is, on the scale of `PinyinDictionary.totalWeight`.
+        /// On the scale of `PinyinDictionary.totalWeight`.
         var weight: Float
-        /// Also the number of characters.
         var syllableCount: Int
-        /// The number of codes that type the whole entry.
         var keyLength: Int
         var lastSyllableStart: Int
         var hasSyllableWithoutVowel: Bool
         var isRare: Bool
+    }
+
+    private enum RecordField {
+        static let weight = 4
+        static let syllableCount = 8
+        static let keyLength = 9
+        static let lastSyllableStart = 10
+        static let flags = 11
+        static let hasSyllableWithoutVowelFlag: UInt8 = 1
+        static let rareFlag: UInt8 = 2
+    }
+
+    private enum InitialsField {
+        static let weight = 4
+        static let packed = 8
+
+        static func syllableCount(_ packed: UInt32) -> Int { Int(packed & 0xFF) }
+        static func firstSyllable(_ packed: UInt32) -> Int { Int(packed >> 8 & 0xFFF) }
+        static func secondSyllable(_ packed: UInt32) -> Int { Int(packed >> 20) }
+    }
+
+    private enum SyllableSlot {
+        static let maximumCodes = 6
+        static let codeCount = 6
+        static let hasTwoLetterInitial = 7
+        static let size = 8
     }
 
     // Keeps the mapping alive; the pointers point into it.
@@ -177,17 +202,14 @@ public struct PinyinIndex: @unchecked Sendable {
     private let records: UnsafeRawPointer
     public let count: Int
     private let initials: UnsafeRawPointer
-    /// The number of entries in the initials order: all but those with a
-    /// syllable that has no vowel, or none if the file has no such section.
+    /// Excludes entries with a vowelless syllable; zero if the file has no
+    /// initials section.
     public let initialsCount: Int
     private let entries: UnsafeRawPointer
     private let entriesSize: Int
-    /// Each syllable's codes: six bytes, then the count, then 1 if the
-    /// syllable starts with a two-letter initial, in eight bytes.
     private let syllableCodes: [UInt8]
-    /// The code strings that are a whole syllable, packed by `pack`.
     private let wholeSyllables: Set<UInt64>
-    /// The code of "h", the second letter of the initials zh, ch and sh.
+    /// The second letter of zh, ch and sh.
     let codeOfH: UInt8
 
     fileprivate init(
@@ -208,18 +230,20 @@ public struct PinyinIndex: @unchecked Sendable {
         self.initialsCount = initialsCount
         self.entries = entries
         self.entriesSize = entriesSize
-        var codes = [UInt8](repeating: 0, count: dictionary.syllableCount * 8)
+        var codes = [UInt8](repeating: 0, count: dictionary.syllableCount * SyllableSlot.size)
         var whole: Set<UInt64> = []
         for id in 0..<dictionary.syllableCount {
+            let slot = id * SyllableSlot.size
             let letters = dictionary.letters(ofSyllable: id)
-            for (position, letter) in letters.prefix(6).enumerated() {
-                codes[id * 8 + position] = coding.code(forLetter: letter)
+            for (position, letter) in letters.prefix(SyllableSlot.maximumCodes).enumerated() {
+                codes[slot + position] = coding.code(forLetter: letter)
             }
-            codes[id * 8 + 6] = UInt8(min(letters.count, 6))
-            // zh, ch and sh.
-            if letters.count > 2, letters[1] == UInt8(ascii: "h") { codes[id * 8 + 7] = 1 }
+            let codeCount = min(letters.count, SyllableSlot.maximumCodes)
+            codes[slot + SyllableSlot.codeCount] = UInt8(codeCount)
+            let isZhChSh = letters.count > 2 && letters[1] == UInt8(ascii: "h")
+            if isZhChSh { codes[slot + SyllableSlot.hasTwoLetterInitial] = 1 }
             if !dictionary.syllableHasNoVowel(id) {
-                whole.insert(Self.pack(codes[(id * 8)..<(id * 8 + Int(codes[id * 8 + 6]))]))
+                whole.insert(Self.pack(codes[slot..<(slot + codeCount)]))
             }
         }
         syllableCodes = codes
@@ -227,54 +251,57 @@ public struct PinyinIndex: @unchecked Sendable {
         codeOfH = coding.code(forLetter: UInt8(ascii: "h"))
     }
 
-    /// Up to six codes as one number, so that they can be looked up in a set.
+    /// The length prefix keeps "a" and "\0a" apart.
     private static func pack(_ codes: ArraySlice<UInt8>) -> UInt64 {
         var packed = UInt64(codes.count)
         for code in codes { packed = packed << 8 | UInt64(code) }
         return packed
     }
 
-    /// Whether the codes are those of a whole syllable.
     func isWholeSyllable(_ codes: ArraySlice<UInt8>) -> Bool {
-        codes.count <= 6 && wholeSyllables.contains(Self.pack(codes))
+        codes.count <= SyllableSlot.maximumCodes && wholeSyllables.contains(Self.pack(codes))
     }
 
-    /// Whether the syllable starts with zh, ch or sh.
     func syllableHasTwoLetterInitial(_ id: Int) -> Bool {
-        syllableCodes[id * 8 + 7] != 0
+        syllableCodes[id * SyllableSlot.size + SyllableSlot.hasTwoLetterInitial] != 0
     }
 
     func letterCount(ofSyllable id: Int) -> Int {
-        Int(syllableCodes[id * 8 + 6])
+        Int(syllableCodes[id * SyllableSlot.size + SyllableSlot.codeCount])
     }
 
     func code(_ position: Int, ofSyllable id: Int) -> UInt8 {
-        syllableCodes[id * 8 + position]
+        syllableCodes[id * SyllableSlot.size + position]
     }
 
     func record(at index: Int) -> Record {
         let record = records + index * PinyinDictionary.recordSize
-        let flags = record.load(fromByteOffset: 11, as: UInt8.self)
+        let flags = record.load(fromByteOffset: RecordField.flags, as: UInt8.self)
         return Record(
             entryOffset: Int(record.loadUnaligned(as: UInt32.self)),
-            weight: record.loadUnaligned(fromByteOffset: 4, as: Float.self),
-            syllableCount: Int(record.load(fromByteOffset: 8, as: UInt8.self)),
-            keyLength: Int(record.load(fromByteOffset: 9, as: UInt8.self)),
-            lastSyllableStart: Int(record.load(fromByteOffset: 10, as: UInt8.self)),
-            hasSyllableWithoutVowel: flags & 1 != 0,
-            isRare: flags & 2 != 0
+            weight: record.loadUnaligned(fromByteOffset: RecordField.weight, as: Float.self),
+            syllableCount: Int(record.load(fromByteOffset: RecordField.syllableCount, as: UInt8.self)),
+            keyLength: Int(record.load(fromByteOffset: RecordField.keyLength, as: UInt8.self)),
+            lastSyllableStart: Int(record.load(fromByteOffset: RecordField.lastSyllableStart, as: UInt8.self)),
+            hasSyllableWithoutVowel: flags & RecordField.hasSyllableWithoutVowelFlag != 0,
+            isRare: flags & RecordField.rareFlag != 0
         )
     }
 
     func keyLength(at index: Int) -> Int {
-        Int((records + index * PinyinDictionary.recordSize).load(fromByteOffset: 9, as: UInt8.self))
+        Int((records + index * PinyinDictionary.recordSize).load(fromByteOffset: RecordField.keyLength, as: UInt8.self))
     }
 
-    func syllableID(_ position: Int, of record: Record) -> Int {
-        let offset = record.entryOffset + 2 * position
+    /// Clamps out-of-range data to syllable 0 rather than trapping.
+    private func storedSyllableID(entryOffset: Int, position: Int) -> Int {
+        let offset = entryOffset + 2 * position
         guard offset + 2 <= entriesSize else { return 0 }
         let id = Int(entries.loadUnaligned(fromByteOffset: offset, as: UInt16.self))
         return id < dictionary.syllableCount ? id : 0
+    }
+
+    func syllableID(_ position: Int, of record: Record) -> Int {
+        storedSyllableID(entryOffset: record.entryOffset, position: position)
     }
 
     func text(of record: Record) -> String {
@@ -286,42 +313,36 @@ public struct PinyinIndex: @unchecked Sendable {
         return String(decoding: units, as: UTF16.self)
     }
 
-    /// The entry's syllables, with "v" for ü.
     func syllables(of record: Record) -> [String] {
         (0..<record.syllableCount).map {
             String(decoding: dictionary.letters(ofSyllable: syllableID($0, of: record)), as: UTF8.self)
         }
     }
 
-    /// The codes of a syllable.
     func codes(ofSyllable id: Int) -> ArraySlice<UInt8> {
-        syllableCodes[(id * 8)..<(id * 8 + Int(syllableCodes[id * 8 + 6]))]
+        let slot = id * SyllableSlot.size
+        return syllableCodes[slot..<(slot + Int(syllableCodes[slot + SyllableSlot.codeCount]))]
     }
 
-    /// Compares the start of an entry's key with `codes`: negative if the key
-    /// sorts before every key starting with `codes`, zero if it starts with
-    /// them, positive if it sorts after.
+    /// Negative if the entry's key sorts before every key starting with
+    /// `codes`, zero if it starts with them, positive if it sorts after.
     private func compareKey(at index: Int, withPrefix codes: ArraySlice<UInt8>) -> Int {
         let record = record(at: index)
         var position = codes.startIndex
         for syllable in 0..<record.syllableCount {
-            let start = syllableID(syllable, of: record) * 8
-            for offset in 0..<Int(syllableCodes[start + 6]) {
+            let slot = syllableID(syllable, of: record) * SyllableSlot.size
+            for offset in 0..<Int(syllableCodes[slot + SyllableSlot.codeCount]) {
                 guard position < codes.endIndex else { return 0 }
-                let difference = Int(syllableCodes[start + offset]) - Int(codes[position])
+                let difference = Int(syllableCodes[slot + offset]) - Int(codes[position])
                 if difference != 0 { return difference }
                 position += 1
             }
         }
-        // The key ran out first: a shorter key sorts before its extensions.
-        return position < codes.endIndex ? -1 : 0
+        let keyIsShorterThanPrefix = position < codes.endIndex
+        return keyIsShorterThanPrefix ? -1 : 0
     }
 
-    /// The entries whose keys start with `codes`. Those typed with exactly
-    /// `codes` come first, then the longer ones.
-    ///
-    /// - Parameter range: A range known to contain them, such as the result
-    ///   for a shorter prefix of `codes`, to narrow the search.
+    /// Exact matches first. Pass a shorter prefix's result as `range` to narrow the search.
     func entries(withKeyPrefix codes: ArraySlice<UInt8>, in range: Range<Int>? = nil) -> Range<Int> {
         let range = range ?? 0..<count
         let lower = partitionPoint(in: range) { compareKey(at: $0, withPrefix: codes) >= 0 }
@@ -329,21 +350,15 @@ public struct PinyinIndex: @unchecked Sendable {
         return lower..<upper
     }
 
-    /// Where the entries longer than `length` codes begin, within a range
-    /// returned by `entries(withKeyPrefix:)` for `length` codes.
     func endOfExactMatches(in range: Range<Int>, length: Int) -> Int {
         partitionPoint(in: range) { keyLength(at: $0) > length }
     }
 
-    /// The entries typed with exactly `codes`, heaviest first.
     func entries(withKey codes: ArraySlice<UInt8>) -> Range<Int> {
         let range = entries(withKeyPrefix: codes)
         return range.lowerBound..<endOfExactMatches(in: range, length: codes.count)
     }
 
-    // MARK: - Initials
-
-    /// One entry as the initials order describes it.
     struct InitialsRecord {
         var entryOffset: Int
         var weight: Float
@@ -353,29 +368,30 @@ public struct PinyinIndex: @unchecked Sendable {
         var secondSyllable: Int
     }
 
+    private func initialsPacked(at index: Int) -> UInt32 {
+        (initials + index * PinyinDictionary.initialsRecordSize)
+            .loadUnaligned(fromByteOffset: InitialsField.packed, as: UInt32.self)
+    }
+
     func initialsRecord(at index: Int) -> InitialsRecord {
         let record = initials + index * PinyinDictionary.initialsRecordSize
-        let packed = record.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        let packed = record.loadUnaligned(fromByteOffset: InitialsField.packed, as: UInt32.self)
         return InitialsRecord(
             entryOffset: Int(record.loadUnaligned(as: UInt32.self)),
-            weight: record.loadUnaligned(fromByteOffset: 4, as: Float.self),
-            syllableCount: Int(packed & 0xFF),
-            firstSyllable: min(Int(packed >> 8 & 0xFFF), dictionary.syllableCount - 1),
-            secondSyllable: min(Int(packed >> 20), dictionary.syllableCount - 1)
+            weight: record.loadUnaligned(fromByteOffset: InitialsField.weight, as: Float.self),
+            syllableCount: InitialsField.syllableCount(packed),
+            firstSyllable: min(InitialsField.firstSyllable(packed), dictionary.syllableCount - 1),
+            secondSyllable: min(InitialsField.secondSyllable(packed), dictionary.syllableCount - 1)
         )
     }
 
-    /// The first two syllables of an entry, which is all a scan of a long
-    /// run needs of most of them.
     func firstSyllables(ofInitialsRecordAt index: Int) -> (Int, Int) {
-        let packed = (initials + index * PinyinDictionary.initialsRecordSize)
-            .loadUnaligned(fromByteOffset: 8, as: UInt32.self)
+        let packed = initialsPacked(at: index)
         let last = dictionary.syllableCount - 1
-        return (min(Int(packed >> 8 & 0xFFF), last), min(Int(packed >> 20), last))
+        return (min(InitialsField.firstSyllable(packed), last), min(InitialsField.secondSyllable(packed), last))
     }
 
-    /// The same entry in the terms of the main index, for its text and
-    /// syllables. The lengths in codes are not filled in.
+    /// For text and syllables only: the code lengths and flags are not filled in.
     func record(of record: InitialsRecord) -> Record {
         Record(
             entryOffset: record.entryOffset,
@@ -392,55 +408,39 @@ public struct PinyinIndex: @unchecked Sendable {
         switch position {
         case 0: return record.firstSyllable
         case 1: return record.secondSyllable
-        default:
-            let offset = record.entryOffset + 2 * position
-            guard offset + 2 <= entriesSize else { return 0 }
-            let id = Int(entries.loadUnaligned(fromByteOffset: offset, as: UInt16.self))
-            return id < dictionary.syllableCount ? id : 0
+        default: return storedSyllableID(entryOffset: record.entryOffset, position: position)
         }
     }
 
-    /// Within `range`, whose entries all have the same first `depth`
-    /// initials, the entries with at least one more syllable whose initial
-    /// is typed `code`. Those with exactly `depth + 1` syllables come first,
-    /// heaviest first; `endOfExactInitials` says where they end.
+    /// Within `range`, whose entries share their first `depth` initials, those
+    /// with a further syllable whose initial is `code`. Entries with exactly
+    /// `depth + 1` syllables come first; see `endOfExactInitials`.
     func entries(withInitial code: UInt8, atDepth depth: Int, in range: Range<Int>? = nil) -> Range<Int> {
         let range = range ?? 0..<initialsCount
-        // Negative for an entry that sorts before those wanted, zero for one
-        // of them, positive for one after.
         func compare(_ index: Int) -> Int {
             let record = initials + index * PinyinDictionary.initialsRecordSize
-            let packed = record.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
-            guard Int(packed & 0xFF) > depth else { return -1 }
+            let packed = record.loadUnaligned(fromByteOffset: InitialsField.packed, as: UInt32.self)
+            guard InitialsField.syllableCount(packed) > depth else { return -1 }
             var id: Int
             switch depth {
-            case 0: id = Int(packed >> 8 & 0xFFF)
-            case 1: id = Int(packed >> 20)
+            case 0: id = InitialsField.firstSyllable(packed)
+            case 1: id = InitialsField.secondSyllable(packed)
             default:
                 let offset = Int(record.loadUnaligned(as: UInt32.self)) + 2 * depth
                 id = offset + 2 <= entriesSize ? Int(entries.loadUnaligned(fromByteOffset: offset, as: UInt16.self)) : 0
             }
             if id >= dictionary.syllableCount { id = 0 }
-            return Int(syllableCodes[id * 8]) - Int(code)
+            return Int(syllableCodes[id * SyllableSlot.size]) - Int(code)
         }
         let lower = partitionPoint(in: range) { compare($0) >= 0 }
         let upper = partitionPoint(in: lower..<range.upperBound) { compare($0) > 0 }
         return lower..<upper
     }
 
-    /// Where the entries with more than `count` syllables begin, within a
-    /// range returned by `entries(withInitial:atDepth:in:)` for depth
-    /// `count - 1`.
     func endOfExactInitials(in range: Range<Int>, count: Int) -> Int {
-        partitionPoint(in: range) {
-            let packed = (initials + $0 * PinyinDictionary.initialsRecordSize)
-                .loadUnaligned(fromByteOffset: 8, as: UInt32.self)
-            return Int(packed & 0xFF) > count
-        }
+        partitionPoint(in: range) { InitialsField.syllableCount(initialsPacked(at: $0)) > count }
     }
 
-    /// The first index in `range` for which `predicate` holds, given that it
-    /// holds for none of the indices before that one and all of them after.
     private func partitionPoint(in range: Range<Int>, where predicate: (Int) -> Bool) -> Int {
         var low = range.lowerBound
         var high = range.upperBound

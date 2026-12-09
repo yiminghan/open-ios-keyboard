@@ -1,20 +1,12 @@
 import KeyboardCore
 import UIKit
 
-/// Draws the keys and turns touches into key presses.
-///
-/// Touches are tracked here rather than by a control per key, so that a press
-/// in the gap between keys still counts, a finger can slide to another key
-/// before lifting, and a second finger landing commits the first key, which is
-/// what fast two-thumb typing needs.
 final class KeyboardView: UIView {
-    /// The keys to show, exactly as the active input method describes them.
     var layout = KeyboardLayout(rows: []) {
         didSet {
             guard layout != oldValue else { return }
             if layout.hasSameStructure(as: oldValue) {
-                // Only the look changed (shift, say). Restyling in place keeps
-                // the touches that are down.
+                // Restyle in place so active touches stay tracked (e.g. shift).
                 updateKeys()
             } else {
                 rebuildKeys()
@@ -22,15 +14,10 @@ final class KeyboardView: UIView {
         }
     }
 
-    /// How likely each character is to be typed next. A likely character's
-    /// key takes touches that land just outside it. Nothing is drawn
-    /// differently, so a change needs nothing redrawn.
-    var characterWeights: [Character: Double] = [:]
+    var hitTestCharacterWeights: [Character: Double] = [:]
 
     var onKeyPress: ((KeyAction) -> Void)?
 
-    /// The input method's alternatives, listed in the room the layout leaves
-    /// for them. Not shown if the layout leaves none.
     var alternatives: [Candidate] {
         get { alternativesView.alternatives }
         set { alternativesView.alternatives = newValue }
@@ -41,12 +28,10 @@ final class KeyboardView: UIView {
         set { alternativesView.onSelect = newValue }
     }
 
-    /// Sits over the globe key. The system's input-mode switcher needs a real
-    /// control and its touch events, so the owner adds its target here.
+    /// Real UIControl required by UIInputViewController.handleInputModeList(from:with:).
     let globeButton = UIButton(type: .custom)
 
     private struct TrackedTouch {
-        /// Index of the key under the finger, if any.
         var keyIndex: Int?
         var firesOnRelease: Bool
     }
@@ -65,9 +50,7 @@ final class KeyboardView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
-        // iOS does not deliver touches that land on a fully transparent part of
-        // a keyboard extension, so without this the gaps between keys are dead.
-        backgroundColor = UIColor(white: 1, alpha: 0.001)
+        backgroundColor = .hitTestClear
         alternativesView.isHidden = true
         addSubview(alternativesView)
         addSubview(globeButton)
@@ -78,8 +61,6 @@ final class KeyboardView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    // MARK: - Keys
-
     private func rebuildKeys() {
         cancelTrackedTouches()
         keyViews.forEach { $0.removeFromSuperview() }
@@ -87,8 +68,7 @@ final class KeyboardView: UIView {
         keyViews = keys.map { _ in KeyView() }
         keyViews.forEach { insertSubview($0, belowSubview: globeButton) }
         updateKeys()
-        // Right away rather than at the next layout pass: a touch can arrive
-        // before then, and must be matched against the new keys.
+        // Update synchronously so touches arriving before layout hit-test the new keys.
         updateFrames()
     }
 
@@ -140,20 +120,14 @@ final class KeyboardView: UIView {
         }
     }
 
-    // MARK: - Touches
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        // A new finger commits whatever the other fingers are holding.
-        for touch in Array(trackedTouches.keys) {
-            release(touch, fires: true)
-        }
+        commitTrackedTouches()
         for touch in touches {
             let index = keyIndex(at: touch.location(in: self))
             let isBackspace = index.map { keys[$0].action == .backspace } ?? false
             trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: !isBackspace)
             setHighlighted(true, at: index)
             if isBackspace {
-                // Backspace acts on touch down and repeats while held.
                 onKeyPress?(.backspace)
                 startRepeatingBackspace()
             }
@@ -192,8 +166,14 @@ final class KeyboardView: UIView {
         if !tracked.firesOnRelease {
             stopRepeatingBackspace()
         } else if fires, let index = tracked.keyIndex {
-            // This can change the model and rebuild the keys, so it goes last.
+            // Invoke last: may mutate layout and rebuild keys re-entrantly.
             onKeyPress?(keys[index].action)
+        }
+    }
+
+    private func commitTrackedTouches() {
+        for touch in Array(trackedTouches.keys) {
+            release(touch, fires: true)
         }
     }
 
@@ -204,15 +184,13 @@ final class KeyboardView: UIView {
     }
 
     private func keyIndex(at point: CGPoint) -> Int? {
-        KeyboardGeometry.keyIndex(at: point, in: keyFrames, characterWeights: characterWeights)
+        KeyboardGeometry.keyIndex(at: point, in: keyFrames, characterWeights: hitTestCharacterWeights)
     }
 
     private func setHighlighted(_ isHighlighted: Bool, at index: Int?) {
         guard let index, keyViews.indices.contains(index) else { return }
         keyViews[index].isHighlighted = isHighlighted
     }
-
-    // MARK: - Backspace repeat
 
     private func startRepeatingBackspace() {
         stopRepeatingBackspace()
