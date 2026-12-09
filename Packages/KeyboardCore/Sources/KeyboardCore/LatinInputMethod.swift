@@ -1,15 +1,25 @@
 import Foundation
 
-/// A change to make to the text being edited.
-public enum TextEdit: Equatable, Sendable {
-    case insert(String)
-    case deleteBackward
+/// The keys of a Latin-script keyboard, page by page and row by row. The
+/// bottom row (page switch, globe, space, return) is the same shape on every
+/// page, so `LatinInputMethod` adds it rather than each layout repeating it.
+public struct LatinLayout: Sendable {
+    public var pages: [KeyboardPage: [[KeySlot]]]
+
+    public init(pages: [KeyboardPage: [[KeySlot]]]) {
+        self.pages = pages
+    }
+
+    /// A row of keys that each type one character of `string`.
+    public static func characters(_ string: String, width: KeySlot.Width = .units(1)) -> [KeySlot] {
+        string.map { KeySlot(.character(String($0)), width: width) }
+    }
 }
 
-/// The typing rules: shift, page switching, auto-capitalization and the
-/// double-space period. It knows nothing about UIKit. Key presses go in with
-/// the text before the cursor, and the edits to make come out.
-public struct KeyboardEngine: Sendable {
+/// Typing for languages written in a Latin alphabet: each key inserts its
+/// character straight away, with shift, page switching, auto-capitalization
+/// and the double-space period. A language supplies only its `LatinLayout`.
+public struct LatinInputMethod: InputMethod, Sendable {
     public enum ShiftState: Sendable {
         case off
         /// Capitalizes the next letter only.
@@ -18,31 +28,70 @@ public struct KeyboardEngine: Sendable {
         case locked
     }
 
-    public enum Autocapitalization: Sendable {
-        case none
-        case words
-        case sentences
-        case allCharacters
-    }
-
+    public let layout: LatinLayout
     public private(set) var page: KeyboardPage = .letters
     public private(set) var shift: ShiftState = .off
 
-    public var autocapitalization: Autocapitalization = .sentences {
+    public var traits = HostTraits() {
         didSet {
             // Makes the next `contextDidChange` recompute shift under the new
             // mode even if the text is the same.
-            if autocapitalization != oldValue { knownContext = nil }
+            if traits.autocapitalization != oldValue.autocapitalization { knownContext = nil }
         }
     }
     public var doubleSpaceInsertsPeriod = true
     /// How close two presses must be to count as a double tap.
     public var doubleTapInterval: TimeInterval = 0.3
 
-    private var lastPress: (key: Key, time: TimeInterval)?
+    private var lastPress: (key: KeyAction, time: TimeInterval)?
     private var knownContext: String?
 
-    public init() {}
+    public init(layout: LatinLayout) {
+        self.layout = layout
+    }
+
+    // MARK: - InputMethod
+
+    public var state: InputMethodState {
+        let pageSwitch: KeyboardPage = page == .letters ? .numbers : .letters
+        let rows = (layout.pages[page] ?? []) + [KeySlot.bottomRow(pageSwitch: pageSwitch, traits: traits)]
+        return InputMethodState(layout: KeyboardLayout(rows: rows.map { row in
+            row.map { KeySlot(styled($0.key), width: $0.width) }
+        }))
+    }
+
+    public mutating func handle(_ event: InputEvent, context: InputContext) -> [TextEdit] {
+        switch event {
+        case .key(let key):
+            return press(key, contextBefore: context.textBefore, at: context.time)
+        case .contextChanged:
+            contextDidChange(context.textBefore)
+            return []
+        case .candidate, .alternative, .endComposition:
+            return []
+        }
+    }
+
+    /// Gives a key the look the current shift state and host call for.
+    private func styled(_ key: Key) -> Key {
+        var key = key
+        switch key.action {
+        case .character(let character) where shift != .off:
+            key.label = .text(character.uppercased())
+            key.labelSize = .medium
+        case .shift where shift != .off:
+            key.label = .symbol(shift == .locked ? "capslock.fill" : "shift.fill")
+            key.style = .character
+        case .return:
+            key.label = .text(traits.returnKeyType.englishTitle)
+            key.style = traits.returnKeyType == .default ? .modifier : .prominent
+        default:
+            break
+        }
+        return key
+    }
+
+    // MARK: - Typing rules
 
     /// Handles a key press and returns the edits to apply, in order.
     ///
@@ -50,7 +99,7 @@ public struct KeyboardEngine: Sendable {
     ///   - contextBefore: The text before the cursor, as far back as the host
     ///     app provides it.
     ///   - time: When the press happened, on any monotonic clock.
-    public mutating func press(_ key: Key, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
+    public mutating func press(_ key: KeyAction, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
         let isDoubleTap = lastPress.map { $0.key == key && time - $0.time <= doubleTapInterval } ?? false
         lastPress = (key, time)
 
@@ -90,12 +139,12 @@ public struct KeyboardEngine: Sendable {
         case .page(let newPage):
             page = newPage
 
-        case .globe:
+        case .globe, .nextInputMode, .custom:
             break
         }
 
         if !edits.isEmpty {
-            let context = Self.applying(edits, to: contextBefore)
+            let context = edits.applied(to: contextBefore)
             knownContext = context
             updateAutomaticShift(for: context)
         }
@@ -116,7 +165,7 @@ public struct KeyboardEngine: Sendable {
 
     private mutating func updateAutomaticShift(for context: String) {
         guard shift != .locked else { return }
-        shift = Self.shouldCapitalize(after: context, mode: autocapitalization) ? .on : .off
+        shift = Self.shouldCapitalize(after: context, mode: traits.autocapitalization) ? .on : .off
     }
 
     static func shouldCapitalize(after context: String, mode: Autocapitalization) -> Bool {
@@ -148,19 +197,24 @@ public struct KeyboardEngine: Sendable {
         return previous.isLetter || previous.isNumber || closingPunctuation.contains(previous)
     }
 
-    private static func applying(_ edits: [TextEdit], to context: String) -> String {
-        var context = context
-        for edit in edits {
-            switch edit {
-            case .insert(let text):
-                context += text
-            case .deleteBackward:
-                if !context.isEmpty { context.removeLast() }
-            }
-        }
-        return context
-    }
-
     private static let sentenceTerminators: Set<Character> = [".", "!", "?"]
     private static let closingPunctuation: Set<Character> = ["\"", "'", ")", "]", "}", "”", "’"]
+}
+
+extension ReturnKeyType {
+    /// The return key's label on an English keyboard.
+    public var englishTitle: String {
+        switch self {
+        case .default: "return"
+        case .go: "go"
+        case .search: "search"
+        case .join: "join"
+        case .next: "next"
+        case .route: "route"
+        case .send: "send"
+        case .done: "done"
+        case .continue: "continue"
+        case .emergencyCall: "emergency"
+        }
+    }
 }

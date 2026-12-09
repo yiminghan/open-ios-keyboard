@@ -28,6 +28,12 @@ struct ContentView: View {
                 } footer: {
                     Text("Hold the globe key to switch to OpenKeyboard.")
                 }
+
+                Section {
+                    NavigationLink("Acknowledgements") {
+                        AcknowledgementsView()
+                    }
+                }
             }
             .navigationTitle("OpenKeyboard")
         }

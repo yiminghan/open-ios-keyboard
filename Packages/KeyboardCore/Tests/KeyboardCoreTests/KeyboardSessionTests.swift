@@ -1,0 +1,371 @@
+import Foundation
+import Testing
+@testable import KeyboardCore
+
+/// Drives a session and applies its edits to a fake host, the way the
+/// keyboard extension does.
+private final class Typist {
+    let session: KeyboardSession
+    var host = FakeHost()
+    private var time = 0.0
+
+    init(_ session: KeyboardSession) {
+        self.session = session
+        session.contextDidChange("")
+    }
+
+    convenience init(_ languages: any Language...) {
+        self.init(KeyboardSession(registry: InputModeRegistry(languages: languages)))
+    }
+
+    func press(_ keys: KeyAction...) {
+        for key in keys {
+            time += 1
+            host.apply(session.press(key, contextBefore: host.text, at: time))
+        }
+    }
+
+    func type(_ string: String) {
+        for character in string {
+            press(character == " " ? .space : .character(String(character)))
+        }
+    }
+
+    func pick(_ text: String) throws {
+        let candidate = try #require(session.state.candidates.first { $0.text == text })
+        time += 1
+        host.apply(session.select(candidate, contextBefore: host.text, at: time))
+    }
+
+    var candidates: [String] { session.state.candidates.map(\.text) }
+}
+
+private let english = InputModeID(language: "en", keyboardType: "qwerty")
+private let fakePinyin = InputModeID(language: "zh-Hans", keyboardType: "fake-pinyin")
+
+// MARK: - Registry
+
+@Test func standardRegistryHasEnglishThenChinese() {
+    let pinyin = InputModeID(language: "zh-Hans", keyboardType: "pinyin-9key")
+    #expect(InputModeRegistry.standard.modes.map(\.id) == [english, pinyin])
+    #expect(InputModeRegistry.standard.mode(english)?.name == "English – QWERTY")
+    #expect(InputModeRegistry.standard.mode(pinyin)?.name == "简体中文 – 拼音九宫格")
+    #expect(InputModeRegistry.standard.mode(pinyin)?.shortLabel == "中")
+}
+
+@Test func registeringALanguageAddsItsKeyboardTypes() {
+    struct TwoTypes: Language {
+        let id = "zh-Hans"
+        let name = "简体中文"
+        let shortLabel = "中"
+        var keyboardTypes: [KeyboardType] {
+            [
+                KeyboardType(id: "pinyin-9key", name: "拼音九宫格", shortLabel: "九") { FakeComposingInputMethod() },
+                KeyboardType(id: "pinyin-qwerty", name: "拼音全键盘") { FakeComposingInputMethod() },
+            ]
+        }
+    }
+    var registry = InputModeRegistry.standard
+    registry.register(TwoTypes())
+    #expect(registry.modes.map(\.id.description) == ["en/qwerty", "zh-Hans/pinyin-9key", "zh-Hans/pinyin-qwerty"])
+    #expect(registry.modes.map(\.shortLabel) == ["EN", "九", "中"])
+
+    // Registering the same language again replaces it.
+    registry.register(FakeChinese())
+    #expect(registry.modes.map(\.id) == [english, fakePinyin])
+}
+
+@Test func inputModeIDRoundTripsThroughItsDescription() {
+    #expect(InputModeID("zh-Hans/pinyin-9key") == InputModeID(language: "zh-Hans", keyboardType: "pinyin-9key"))
+    #expect(InputModeID(english.description) == english)
+    #expect(InputModeID("en") == nil)
+    #expect(InputModeID("/qwerty") == nil)
+}
+
+// MARK: - English through the session
+
+@Test func englishTypesThroughTheSession() {
+    let typist = Typist(KeyboardSession())
+    typist.type("hi. there")
+    typist.press(.page(.numbers), .character("1"), .backspace, .return)
+    #expect(typist.host.text == "Hi. There\n")
+    #expect(typist.host.markedText == "")
+    #expect(!typist.session.state.showsCandidateBar)
+}
+
+@Test func aSingleModeHasNoSwitchKey() {
+    let typist = Typist(English())
+    #expect(!typist.session.state.layout.keys.contains { $0.key.action == .nextInputMode })
+    typist.press(.nextInputMode)
+    #expect(typist.session.activeMode.id == english)
+}
+
+// MARK: - Switching
+
+@Test func switchKeyCyclesThroughTheEnabledModes() throws {
+    let typist = Typist(English(), FakeChinese())
+    #expect(typist.session.enabledModes.map(\.id) == [english, fakePinyin])
+    #expect(typist.session.activeMode.id == english)
+
+    // The key is labeled with the mode it leads to.
+    var switchKey = try #require(typist.session.state.layout.keys.first { $0.key.action == .nextInputMode })
+    #expect(switchKey.key.label == .text("中"))
+
+    typist.press(.nextInputMode)
+    #expect(typist.session.activeMode.id == fakePinyin)
+    switchKey = try #require(typist.session.state.layout.keys.first { $0.key.action == .nextInputMode })
+    #expect(switchKey.key.label == .text("EN"))
+    #expect(typist.session.state.reservesCandidateBar)
+
+    typist.press(.nextInputMode)
+    #expect(typist.session.activeMode.id == english)
+}
+
+@Test func eachModeTypesItsOwnWay() throws {
+    let typist = Typist(English(), FakeChinese())
+    typist.type("hi ")
+    typist.press(.nextInputMode)
+    typist.type("nihao")
+    typist.press(.space, .nextInputMode)
+    typist.type("ni")
+    #expect(typist.host.text == "Hi 你好ni")
+}
+
+@Test func switchingAwayCommitsTheComposition() {
+    let typist = Typist(FakeChinese(), English())
+    typist.type("ni")
+    typist.press(.nextInputMode)
+    #expect(typist.host.text == "ni")
+    #expect(typist.host.markedText == "")
+    #expect(typist.session.state.composition == nil)
+    // The new mode sees the committed text: "ni" does not end a sentence.
+    typist.type("a")
+    #expect(typist.host.text == "nia")
+}
+
+@Test func switchingMakesAFreshInputMethodAndReleasesTheOldOne() {
+    final class Counter: @unchecked Sendable {
+        var alive = 0
+        var made = 0
+    }
+    final class Resource {
+        let counter: Counter
+        init(_ counter: Counter) {
+            self.counter = counter
+            counter.alive += 1
+            counter.made += 1
+        }
+        deinit { counter.alive -= 1 }
+    }
+    struct Heavy: InputMethod {
+        let resource: Resource
+        var traits = HostTraits()
+        var state: InputMethodState { InputMethodState(layout: KeyboardLayout(rows: [])) }
+        mutating func handle(_ event: InputEvent, context: InputContext) -> [TextEdit] { [] }
+    }
+    struct HeavyLanguage: Language {
+        let counter: Counter
+        let id = "heavy"
+        let name = "Heavy"
+        let shortLabel = "H"
+        var keyboardTypes: [KeyboardType] {
+            [KeyboardType(id: "only", name: "Only") { [counter] in Heavy(resource: Resource(counter)) }]
+        }
+    }
+
+    let counter = Counter()
+    let typist = Typist(English(), HeavyLanguage(counter: counter))
+    #expect(counter.made == 0)
+    typist.press(.nextInputMode)
+    #expect(counter.alive == 1)
+    typist.press(.nextInputMode)
+    #expect(counter.alive == 0)
+    typist.press(.nextInputMode)
+    #expect(counter.alive == 1)
+    #expect(counter.made == 2)
+}
+
+// MARK: - Preferences
+
+@Test func activeModeIsRememberedAcrossSessions() throws {
+    let suite = "KeyboardSessionTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let registry = InputModeRegistry(languages: [English(), FakeChinese()])
+
+    let first = KeyboardSession(registry: registry, preferences: UserDefaultsInputModePreferences(defaults: defaults))
+    #expect(first.activeMode.id == english)
+    _ = first.switchToNextMode(contextBefore: "")
+
+    let second = KeyboardSession(registry: registry, preferences: UserDefaultsInputModePreferences(defaults: defaults))
+    #expect(second.activeMode.id == fakePinyin)
+}
+
+@Test func onlyEnabledModesTakePartInSwitching() {
+    let registry = InputModeRegistry(languages: [English(), FakeChinese()])
+    let preferences = InMemoryInputModePreferences(
+        enabledModeIDs: [fakePinyin, InputModeID(language: "xx", keyboardType: "gone")],
+        activeModeID: english
+    )
+    let session = KeyboardSession(registry: registry, preferences: preferences)
+    // The saved active mode is not enabled, so the first enabled one is used.
+    #expect(session.enabledModes.map(\.id) == [fakePinyin])
+    #expect(session.activeMode.id == fakePinyin)
+    #expect(!session.state.layout.keys.contains { $0.key.action == .nextInputMode })
+    #expect(session.activate(english, contextBefore: "") == [])
+    #expect(session.activeMode.id == fakePinyin)
+
+    #expect(session.setEnabledModes([english], contextBefore: "") == [])
+    #expect(session.activeMode.id == english)
+
+    _ = session.setEnabledModes([english, fakePinyin], contextBefore: "")
+    #expect(session.activeMode.id == english)
+    #expect(session.state.layout.keys.contains { $0.key.action == .nextInputMode })
+    _ = session.activate(fakePinyin, contextBefore: "")
+    #expect(session.activeMode.id == fakePinyin)
+}
+
+// MARK: - Composing and candidates
+
+@Test func keysComposeInsteadOfTyping() {
+    let typist = Typist(FakeChinese())
+    #expect(typist.session.state.showsCandidateBar)
+    #expect(typist.candidates == [])
+
+    typist.type("ni")
+    #expect(typist.host.text == "")
+    #expect(typist.host.markedText == "ni")
+    #expect(typist.session.state.composition == Composition(text: "ni", presentation: .inline))
+    #expect(typist.candidates == ["你", "尼"])
+    #expect(typist.session.state.alternatives.map(\.text) == ["ni"])
+
+    typist.type("hao")
+    #expect(typist.host.markedText == "nihao")
+    #expect(typist.candidates == ["你好", "你", "尼"])
+}
+
+@Test func eachKeySendsOnlyTheMarkedTextChange() {
+    let session = KeyboardSession(registry: InputModeRegistry(languages: [FakeChinese()]))
+    #expect(session.press(.character("n"), contextBefore: "", at: 1) == [.setMarkedText("n")])
+    #expect(session.press(.character("i"), contextBefore: "", at: 2) == [.setMarkedText("ni")])
+    // Nothing changed, so there is nothing to send.
+    #expect(session.press(.shift, contextBefore: "", at: 3) == [])
+    #expect(session.contextDidChange("") == [])
+}
+
+@Test func spaceCommitsTheFirstCandidate() {
+    let typist = Typist(FakeChinese())
+    typist.type("nihao")
+    typist.press(.space)
+    #expect(typist.host.text == "你好")
+    #expect(typist.host.markedText == "")
+    #expect(typist.session.state.composition == nil)
+    #expect(typist.candidates == [])
+}
+
+@Test func pickingACandidateCommitsItAndKeepsComposingTheRest() throws {
+    let typist = Typist(FakeChinese())
+    typist.type("nihao")
+    try typist.pick("尼")
+    #expect(typist.host.text == "尼")
+    #expect(typist.host.markedText == "hao")
+    #expect(typist.candidates == ["好", "号"])
+
+    try typist.pick("号")
+    #expect(typist.host.text == "尼号")
+    #expect(typist.host.markedText == "")
+    #expect(typist.candidates == [])
+}
+
+@Test func partialCommitReplacesTheMarkedTextThenMarksTheRest() throws {
+    let session = KeyboardSession(registry: InputModeRegistry(languages: [FakeChinese()]))
+    for (index, character) in "nihao".enumerated() {
+        _ = session.press(.character(String(character)), contextBefore: "", at: Double(index))
+    }
+    let candidate = try #require(session.state.candidates.first { $0.text == "你" })
+    #expect(session.select(candidate, contextBefore: "", at: 9) == [.insert("你"), .setMarkedText("hao")])
+}
+
+@Test func backspaceEditsTheCompositionBeforeTheText() {
+    let typist = Typist(FakeChinese())
+    typist.type("ni")
+    typist.press(.space)
+    typist.type("ha")
+    typist.press(.backspace)
+    #expect(typist.host.displayed == "你h")
+    typist.press(.backspace)
+    #expect(typist.host.displayed == "你")
+    #expect(typist.host.markedText == "")
+    #expect(typist.session.state.composition == nil)
+    typist.press(.backspace)
+    #expect(typist.host.text == "")
+}
+
+@Test func returnCommitsTheRawComposition() {
+    let typist = Typist(FakeChinese())
+    typist.type("nih")
+    typist.press(.return)
+    #expect(typist.host.text == "nih")
+    #expect(typist.host.markedText == "")
+    typist.press(.return)
+    #expect(typist.host.text == "nih\n")
+}
+
+@Test func pickingAnAlternativeGoesBackToTheInputMethod() throws {
+    let typist = Typist(FakeChinese())
+    typist.type("nihao")
+    let alternative = try #require(typist.session.state.alternatives.first)
+    typist.host.apply(typist.session.selectAlternative(alternative, contextBefore: "", at: 99))
+    #expect(typist.host.markedText == "ni")
+    #expect(typist.candidates == ["你", "尼"])
+}
+
+@Test func endingTheCompositionCommitsIt() {
+    let typist = Typist(FakeChinese())
+    typist.type("ni")
+    typist.host.apply(typist.session.endComposition(contextBefore: ""))
+    #expect(typist.host.text == "ni")
+    #expect(typist.host.markedText == "")
+}
+
+@Test func compositionShownInTheBarLeavesTheHostAlone() {
+    struct BarChinese: Language {
+        let id = "zh-Hans"
+        let name = "简体中文"
+        let shortLabel = "中"
+        var keyboardTypes: [KeyboardType] {
+            [KeyboardType(id: "bar", name: "Bar") { FakeComposingInputMethod(presentation: .bar) }]
+        }
+    }
+    let session = KeyboardSession(registry: InputModeRegistry(languages: [BarChinese()]))
+    #expect(session.press(.character("n"), contextBefore: "", at: 1) == [])
+    #expect(session.state.composition == Composition(text: "n", presentation: .bar))
+    #expect(session.press(.character("i"), contextBefore: "", at: 2) == [])
+    #expect(session.press(.space, contextBefore: "", at: 3) == [.insert("你")])
+}
+
+/// A method that deletes while its composition is on screen has the marked
+/// text taken down first, so the delete reaches the committed text.
+@Test func markedTextIsClearedBeforeADelete() {
+    struct Deleting: InputMethod {
+        var traits = HostTraits()
+        var composing = true
+        var state: InputMethodState {
+            InputMethodState(layout: KeyboardLayout(rows: []), composition: composing ? Composition(text: "x") : nil)
+        }
+        mutating func handle(_ event: InputEvent, context: InputContext) -> [TextEdit] {
+            guard event == .key(.backspace) else { return [] }
+            composing = false
+            return [.deleteBackward]
+        }
+    }
+    struct Odd: Language {
+        let id = "odd"
+        let name = "Odd"
+        let shortLabel = "O"
+        var keyboardTypes: [KeyboardType] { [KeyboardType(id: "only", name: "Only") { Deleting() }] }
+    }
+    let session = KeyboardSession(registry: InputModeRegistry(languages: [Odd()]))
+    #expect(session.contextDidChange("a") == [.setMarkedText("x")])
+    #expect(session.press(.backspace, contextBefore: "a", at: 1) == [.setMarkedText(""), .deleteBackward])
+}

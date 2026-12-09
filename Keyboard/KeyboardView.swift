@@ -8,25 +8,33 @@ import UIKit
 /// before lifting, and a second finger landing commits the first key, which is
 /// what fast two-thumb typing needs.
 final class KeyboardView: UIView {
-    struct Model: Equatable {
-        var rows: [[KeySlot]] = []
-        var shift: KeyboardEngine.ShiftState = .off
-        var returnKeyTitle = "return"
-        var returnKeyIsProminent = false
-    }
-
-    var model = Model() {
+    /// The keys to show, exactly as the active input method describes them.
+    var layout = KeyboardLayout(rows: []) {
         didSet {
-            guard model != oldValue else { return }
-            if model.rows != oldValue.rows {
-                rebuildKeys()
-            } else {
+            guard layout != oldValue else { return }
+            if layout.hasSameStructure(as: oldValue) {
+                // Only the look changed (shift, say). Restyling in place keeps
+                // the touches that are down.
                 updateKeys()
+            } else {
+                rebuildKeys()
             }
         }
     }
 
-    var onKeyPress: ((Key) -> Void)?
+    var onKeyPress: ((KeyAction) -> Void)?
+
+    /// The input method's alternatives, listed in the room the layout leaves
+    /// for them. Not shown if the layout leaves none.
+    var alternatives: [Candidate] {
+        get { alternativesView.alternatives }
+        set { alternativesView.alternatives = newValue }
+    }
+
+    var onSelectAlternative: ((Candidate) -> Void)? {
+        get { alternativesView.onSelect }
+        set { alternativesView.onSelect = newValue }
+    }
 
     /// Sits over the globe key. The system's input-mode switcher needs a real
     /// control and its touch events, so the owner adds its target here.
@@ -45,6 +53,7 @@ final class KeyboardView: UIView {
     private var keys: [Key] = []
     private var keyViews: [KeyView] = []
     private var keyFrames: [KeyFrame] = []
+    private let alternativesView = AlternativesListView()
     private var trackedTouches: [UITouch: TrackedTouch] = [:]
     private var repeatTimer: Timer?
 
@@ -54,6 +63,8 @@ final class KeyboardView: UIView {
         // iOS does not deliver touches that land on a fully transparent part of
         // a keyboard extension, so without this the gaps between keys are dead.
         backgroundColor = UIColor(white: 1, alpha: 0.001)
+        alternativesView.isHidden = true
+        addSubview(alternativesView)
         addSubview(globeButton)
     }
 
@@ -67,58 +78,60 @@ final class KeyboardView: UIView {
     private func rebuildKeys() {
         cancelTrackedTouches()
         keyViews.forEach { $0.removeFromSuperview() }
-        keys = model.rows.flatMap { $0.map(\.key) }
+        keys = layout.keys.map(\.key)
         keyViews = keys.map { _ in KeyView() }
         keyViews.forEach { insertSubview($0, belowSubview: globeButton) }
         updateKeys()
-        setNeedsLayout()
+        // Right away rather than at the next layout pass: a touch can arrive
+        // before then, and must be matched against the new keys.
+        updateFrames()
     }
 
     private func updateKeys() {
+        keys = layout.keys.map(\.key)
         for (key, view) in zip(keys, keyViews) {
-            (view.content, view.style) = appearance(of: key)
+            view.content = switch key.label {
+            case .text(let text): .text(text, size: Self.fontSize(for: key.labelSize))
+            case .symbol(let name): .symbol(name)
+            }
+            view.secondaryText = key.secondaryLabel
+            view.style = switch key.style {
+            case .character: .character
+            case .modifier: .modifier
+            case .prominent: .prominent
+            }
         }
     }
 
-    private func appearance(of key: Key) -> (KeyView.Content, KeyView.Style) {
-        switch key {
-        case .character(let character):
-            let isUppercase = model.shift != .off
-            return (.text(isUppercase ? character.uppercased() : character, size: isUppercase ? 22 : 25), .character)
-        case .shift:
-            switch model.shift {
-            case .off: return (.symbol("shift"), .modifier)
-            case .on: return (.symbol("shift.fill"), .character)
-            case .locked: return (.symbol("capslock.fill"), .character)
-            }
-        case .backspace:
-            return (.symbol("delete.left"), .modifier)
-        case .space:
-            return (.text("space", size: 16), .character)
-        case .return:
-            return (.text(model.returnKeyTitle, size: 16), model.returnKeyIsProminent ? .prominent : .modifier)
-        case .page(.letters):
-            return (.text("ABC", size: 16), .modifier)
-        case .page(.numbers):
-            return (.text("123", size: 16), .modifier)
-        case .page(.symbols):
-            return (.text("#+=", size: 16), .modifier)
-        case .globe:
-            return (.symbol("globe"), .modifier)
+    private static func fontSize(for size: Key.LabelSize) -> CGFloat {
+        switch size {
+        case .large: 25
+        case .medium: 22
+        case .small: 16
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        keyFrames = KeyboardGeometry.frames(for: model.rows, in: bounds.size, keySpacing: Self.keySpacing)
+        updateFrames()
+    }
+
+    private func updateFrames() {
+        keyFrames = KeyboardGeometry.frames(for: layout, in: bounds.size, keySpacing: Self.keySpacing)
         for (frame, view) in zip(keyFrames, keyViews) {
             view.frame = frame.visualFrame
         }
-        if let globe = keyFrames.first(where: { $0.key == .globe }) {
+        if let globe = keyFrames.first(where: { $0.key.action == .globe }) {
             globeButton.frame = globe.touchFrame
             globeButton.isHidden = false
         } else {
             globeButton.isHidden = true
+        }
+        if let frame = KeyboardGeometry.alternativesFrame(for: layout, in: bounds.size, keySpacing: Self.keySpacing) {
+            alternativesView.frame = frame
+            alternativesView.isHidden = false
+        } else {
+            alternativesView.isHidden = true
         }
     }
 
@@ -131,7 +144,7 @@ final class KeyboardView: UIView {
         }
         for touch in touches {
             let index = keyIndex(at: touch.location(in: self))
-            let isBackspace = index.map { keys[$0] == .backspace } ?? false
+            let isBackspace = index.map { keys[$0].action == .backspace } ?? false
             trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: !isBackspace)
             setHighlighted(true, at: index)
             if isBackspace {
@@ -175,7 +188,7 @@ final class KeyboardView: UIView {
             stopRepeatingBackspace()
         } else if fires, let index = tracked.keyIndex {
             // This can change the model and rebuild the keys, so it goes last.
-            onKeyPress?(keys[index])
+            onKeyPress?(keys[index].action)
         }
     }
 
