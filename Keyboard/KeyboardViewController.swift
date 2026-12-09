@@ -1,26 +1,29 @@
 import KeyboardCore
 import UIKit
 
-/// The extension's entry point. It connects the parts: `KeyboardEngine`
-/// decides what a key press does, `Autocomplete` suggests and corrects words
-/// and says which letters are likely next, `KeyboardView` and `SuggestionBar`
-/// draw them and report presses, and `textDocumentProxy` is the host app's
-/// text.
+/// The extension's entry point. It connects the parts: `KeyboardSession` runs
+/// the active language's input method and says what to draw, `Autocomplete`
+/// gives English its word suggestions and corrections, `KeyboardView`,
+/// `SuggestionBar` and `CandidateBarView` draw them and report presses, and
+/// `textDocumentProxy` is the host app's text.
 final class KeyboardViewController: UIInputViewController {
-    private let layout = KeyboardLayout.english
     private static let userWordsKey = "userWords"
-    private let sharedDefaults = KeyboardSettings.sharedDefaults()
+    /// The language `Autocomplete.english` is for.
+    private static let englishID = English().id
 
+    /// Settings shared with the host app through the App Group.
+    private let sharedDefaults = KeyboardSettings.sharedDefaults()
+    private var settings = KeyboardSettings()
+    // The input modes are kept in the extension's own defaults, which it can
+    // write to without full access.
+    private let session = KeyboardSession(preferences: UserDefaultsInputModePreferences())
     /// Nil until the word list has loaded.
     private var autocomplete: Autocomplete?
-    /// What tapping the suggestion bar's prompt does.
-    private var userWordAction: Autocomplete.UserWordAction?
-    /// The replacement to make when the word being typed is finished, which
-    /// the suggestion bar is showing.
-    private var pendingAutocorrection: SuggestionBar.Autocorrection?
-    private var engine = KeyboardEngine()
-    private let suggestionBar = SuggestionBar()
     private let keyboardView = KeyboardView()
+    /// The bar above the keys shows words for the one being typed, unless the
+    /// input method is composing, when the candidate bar takes its place.
+    private let suggestionBar = SuggestionBar()
+    private let candidateBar = CandidateBarView()
     private var barHeightConstraint: NSLayoutConstraint?
     private var keysHeightConstraint: NSLayoutConstraint?
 
@@ -36,14 +39,23 @@ final class KeyboardViewController: UIInputViewController {
             for: .allTouchEvents
         )
 
-        loadAutocomplete()
-        observeSettingsChanges()
+        keyboardView.onSelectAlternative = { [weak self] alternative in
+            guard let self else { return }
+            apply(session.selectAlternative(alternative, contextBefore: contextBefore, at: now))
+        }
+
+        candidateBar.onSelect = { [weak self] candidate in
+            guard let self else { return }
+            apply(session.select(candidate, contextBefore: contextBefore, at: now))
+        }
 
         suggestionBar.onSelect = { [weak self] suggestion in
-            self?.accept(suggestion)
+            guard let self else { return }
+            apply(session.selectSuggestion(suggestion, contextBefore: contextBefore, at: now))
         }
         suggestionBar.onKeepTypedWord = { [weak self] in
-            self?.keepTypedWord()
+            guard let self else { return }
+            apply(session.keepTypedWord(contextBefore: contextBefore, at: now))
         }
         suggestionBar.onPromptTap = { [weak self] in
             self?.performUserWordAction()
@@ -53,12 +65,19 @@ final class KeyboardViewController: UIInputViewController {
         suggestionBar.placeholder = "open ios keyboard"
         #endif
 
+        settings = KeyboardSettings.load(from: sharedDefaults)
+        loadAutocomplete()
+        observeSettingsChanges()
+
         suggestionBar.translatesAutoresizingMaskIntoConstraints = false
+        candidateBar.translatesAutoresizingMaskIntoConstraints = false
         keyboardView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(suggestionBar)
+        view.addSubview(candidateBar)
         view.addSubview(keyboardView)
-        let barHeightConstraint = suggestionBar.heightAnchor.constraint(equalToConstant: barHeight)
-        let keysHeightConstraint = keyboardView.heightAnchor.constraint(equalToConstant: keysHeight)
+        // Zero while the input method has nothing to show in the bar.
+        let barHeightConstraint = suggestionBar.heightAnchor.constraint(equalToConstant: 0)
+        let keysHeightConstraint = keyboardView.heightAnchor.constraint(equalToConstant: 0)
         // Just below required, so they yield while the system is still sizing
         // the keyboard instead of logging a constraint conflict.
         barHeightConstraint.priority = .required - 1
@@ -69,6 +88,10 @@ final class KeyboardViewController: UIInputViewController {
             suggestionBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             suggestionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             suggestionBar.topAnchor.constraint(equalTo: view.topAnchor),
+            candidateBar.leadingAnchor.constraint(equalTo: suggestionBar.leadingAnchor),
+            candidateBar.trailingAnchor.constraint(equalTo: suggestionBar.trailingAnchor),
+            candidateBar.topAnchor.constraint(equalTo: suggestionBar.topAnchor),
+            candidateBar.bottomAnchor.constraint(equalTo: suggestionBar.bottomAnchor),
             keyboardView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             keyboardView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             keyboardView.topAnchor.constraint(equalTo: suggestionBar.bottomAnchor),
@@ -92,10 +115,13 @@ final class KeyboardViewController: UIInputViewController {
         syncWithHost()
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        apply(session.endComposition(contextBefore: contextBefore))
+    }
+
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        barHeightConstraint?.constant = barHeight
-        keysHeightConstraint?.constant = keysHeight
         // `needsInputModeSwitchKey` is only reliable once the view is on screen.
         render()
     }
@@ -116,53 +142,40 @@ final class KeyboardViewController: UIInputViewController {
         isCompact ? 36 : 44
     }
 
-    private var keysHeight: CGFloat {
-        let rowHeight: CGFloat = isCompact ? 40 : 54
-        return rowHeight * 4
+    private var rowHeight: CGFloat {
+        isCompact ? 40 : 54
     }
 
     private var contextBefore: String {
         textDocumentProxy.documentContextBeforeInput ?? ""
     }
 
-    private func handle(_ key: Key) {
-        let context = contextBefore
-        // The correction was worked out when the text was last seen to change.
-        // A host app can change it without saying so, and then the correction
-        // is for a word that is no longer there.
-        let autocorrection = pendingAutocorrection.flatMap {
-            $0.typed == Autocomplete.partialWord(in: context) ? $0.replacement : nil
-        }
-        apply(engine.press(
-            key,
-            contextBefore: context,
-            at: ProcessInfo.processInfo.systemUptime,
-            autocorrection: autocorrection
-        ))
+    private var now: TimeInterval {
+        ProcessInfo.processInfo.systemUptime
     }
 
-    private func accept(_ suggestion: String) {
-        apply(engine.accept(suggestion: suggestion, contextBefore: contextBefore))
-    }
-
-    private func keepTypedWord() {
-        apply(engine.keepTypedWord(contextBefore: contextBefore))
+    private func handle(_ key: KeyAction) {
+        apply(session.press(key, contextBefore: contextBefore, at: now))
     }
 
     /// Reading the word list takes long enough to hold up the keyboard
-    /// appearing, so it happens off the main thread. Until it is done the bar
-    /// has nothing to offer.
+    /// appearing, so it happens off the main thread. Until it is done English
+    /// has nothing to suggest.
     private func loadAutocomplete() {
         Task { [weak self] in
             var autocomplete = await Task.detached(priority: .userInitiated) { Autocomplete.english }.value
             // The extension's own defaults, which it can write to without full access.
             autocomplete.userWords = UserDefaults.standard.stringArray(forKey: Self.userWordsKey) ?? []
             guard let self else { return }
-            autocomplete.autoCapitalizesWords = KeyboardSettings.load(from: self.sharedDefaults)
-                .allowsWordAutoCapitalization
-            self.autocomplete = autocomplete
-            self.render()
+            autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
+            setAutocomplete(autocomplete)
+            render()
         }
+    }
+
+    private func setAutocomplete(_ autocomplete: Autocomplete) {
+        self.autocomplete = autocomplete
+        session.setAutocomplete(autocomplete, forLanguage: Self.englishID)
     }
 
     private func observeSettingsChanges() {
@@ -184,13 +197,16 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    /// Adds or removes the user's own word, as the suggestion bar's prompt
+    /// offers.
     private func performUserWordAction() {
-        switch userWordAction {
-        case .add(let word): autocomplete?.addUserWord(word)
-        case .remove(let word): autocomplete?.removeUserWord(word)
-        case nil: return
+        guard var autocomplete, let action = session.state.wordSuggestions?.userWordAction else { return }
+        switch action {
+        case .add(let word): autocomplete.addUserWord(word)
+        case .remove(let word): autocomplete.removeUserWord(word)
         }
-        UserDefaults.standard.set(autocomplete?.userWords ?? [], forKey: Self.userWordsKey)
+        UserDefaults.standard.set(autocomplete.userWords, forKey: Self.userWordsKey)
+        setAutocomplete(autocomplete)
         render()
     }
 
@@ -201,81 +217,97 @@ final class KeyboardViewController: UIInputViewController {
                 textDocumentProxy.insertText(text)
             case .deleteBackward:
                 textDocumentProxy.deleteBackward()
+            case .setMarkedText(let text):
+                if text.isEmpty {
+                    textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
+                    textDocumentProxy.unmarkText()
+                } else {
+                    // The range puts the cursor at the end of the marked text.
+                    textDocumentProxy.setMarkedText(
+                        text,
+                        selectedRange: NSRange(location: text.utf16.count, length: 0)
+                    )
+                }
             }
         }
         render()
     }
 
-    /// Picks up the host text field's traits, shared settings, and the text
-    /// around the cursor.
+    /// Picks up the shared settings and the text around the cursor. The host
+    /// text field's traits are picked up on every `render`.
     private func syncWithHost() {
-        let settings = KeyboardSettings.load(from: sharedDefaults)
-        autocomplete?.autoCapitalizesWords = settings.allowsWordAutoCapitalization
-        engine.autocapitalization = if settings.allowsAutoShift {
-            switch textDocumentProxy.autocapitalizationType {
-            case .some(.none): .none
-            case .words: .words
-            case .allCharacters: .allCharacters
-            default: .sentences
-            }
-        } else {
-            .none
+        settings = KeyboardSettings.load(from: sharedDefaults)
+        if var autocomplete, autocomplete.autoCapitalizesWords != settings.allowsWordAutoCapitalization {
+            autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
+            setAutocomplete(autocomplete)
         }
-        engine.contextDidChange(contextBefore)
         render()
+        apply(session.contextDidChange(contextBefore))
     }
 
     private func render() {
+        let fieldAutocapitalization: Autocapitalization = switch textDocumentProxy.autocapitalizationType {
+        case .some(.none): .none
+        case .words: .words
+        case .allCharacters: .allCharacters
+        default: .sentences
+        }
         // A field that turns autocorrection off, or asks for a URL or email
         // address, does not want words suggested, corrected, or letters favored.
-        let disablesAutocomplete = textDocumentProxy.autocorrectionType == .no
-            || textDocumentProxy.keyboardType == .URL
-            || textDocumentProxy.keyboardType == .emailAddress
-        let autocomplete = disablesAutocomplete ? nil : autocomplete
-        let context = contextBefore
-        let returnKeyType = textDocumentProxy.returnKeyType ?? .default
-        keyboardView.model = KeyboardView.Model(
-            rows: layout.rows(for: engine.page, showsGlobe: needsInputModeSwitchKey),
-            shift: engine.shift,
-            returnKeyTitle: returnKeyType.title,
-            returnKeyIsProminent: returnKeyType != .default,
-            characterWeights: engine.page == .letters ? autocomplete?.nextCharacterWeights(for: context) ?? [:] : [:]
+        let allowsAutocorrection = textDocumentProxy.autocorrectionType != .no
+            && textDocumentProxy.keyboardType != .URL
+            && textDocumentProxy.keyboardType != .emailAddress
+        let traits = HostTraits(
+            autocapitalization: settings.autocapitalization(forField: fieldAutocapitalization),
+            returnKeyType: (textDocumentProxy.returnKeyType ?? .default).core,
+            showsGlobeKey: needsInputModeSwitchKey,
+            allowsAutocorrection: allowsAutocorrection
         )
-        let lookup = autocomplete?.lookup(for: context)
-        suggestionBar.suggestions = lookup?.suggestions ?? []
-        if !engine.isAutocorrectionSuppressed(for: context),
-           let replacement = lookup?.autocorrection {
-            pendingAutocorrection = SuggestionBar.Autocorrection(
-                typed: String(Autocomplete.partialWord(in: context)),
-                replacement: replacement
-            )
-        } else {
-            pendingAutocorrection = nil
+        if session.traits != traits {
+            session.traits = traits
         }
-        suggestionBar.autocorrection = pendingAutocorrection
-        userWordAction = autocomplete?.userWordAction(for: context)
-        suggestionBar.prompt = switch userWordAction {
+
+        let state = session.state
+        keyboardView.layout = state.layout
+        keyboardView.alternatives = state.alternatives
+        keyboardView.characterWeights = state.characterWeights
+
+        let composingText = state.composition?.presentation == .bar ? state.composition?.text : nil
+        let showsCandidates = composingText != nil || !state.candidates.isEmpty
+        candidateBar.model = CandidateBarView.Model(composingText: composingText, candidates: state.candidates)
+        candidateBar.isHidden = !showsCandidates
+
+        let suggestions = state.wordSuggestions
+        suggestionBar.suggestions = suggestions?.words ?? []
+        suggestionBar.autocorrection = suggestions?.autocorrection.map {
+            SuggestionBar.Autocorrection(typed: $0.typed, replacement: $0.replacement)
+        }
+        suggestionBar.prompt = switch suggestions?.userWordAction {
         case .add(let word): "Add “\(word)”"
         case .remove(let word): "Remove “\(word)”"
         case nil: nil
         }
+        suggestionBar.isHidden = showsCandidates || !state.showsCandidateBar
+
+        barHeightConstraint?.constant = state.showsCandidateBar ? barHeight : 0
+        keysHeightConstraint?.constant = CGFloat(state.layout.rows) * rowHeight
     }
 }
 
 private extension UIReturnKeyType {
-    var title: String {
+    var core: ReturnKeyType {
         switch self {
-        case .go: "go"
-        case .google, .yahoo, .search: "search"
-        case .join: "join"
-        case .next: "next"
-        case .route: "route"
-        case .send: "send"
-        case .done: "done"
-        case .continue: "continue"
-        case .emergencyCall: "emergency"
-        case .default: "return"
-        @unknown default: "return"
+        case .go: .go
+        case .google, .yahoo, .search: .search
+        case .join: .join
+        case .next: .next
+        case .route: .route
+        case .send: .send
+        case .done: .done
+        case .continue: .continue
+        case .emergencyCall: .emergencyCall
+        case .default: .default
+        @unknown default: .default
         }
     }
 }

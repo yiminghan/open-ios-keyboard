@@ -1,22 +1,22 @@
 import Testing
 @testable import KeyboardCore
 
-/// Feeds key presses to an engine and applies its edits to a string, the way
-/// the keyboard extension applies them to the host app's text.
+/// Feeds key presses to the English input method and applies its edits to a
+/// string, the way the keyboard extension applies them to the host app's text.
 private struct Typist {
-    var engine = KeyboardEngine()
+    var engine = LatinInputMethod(layout: .englishQWERTY)
     var text = ""
     var time = 0.0
     /// What to offer the engine as the correction of each word, as typed.
     var corrections: [String: String] = [:]
 
-    init(autocapitalization: KeyboardEngine.Autocapitalization = .sentences) {
-        engine.autocapitalization = autocapitalization
+    init(autocapitalization: Autocapitalization = .sentences) {
+        engine.traits.autocapitalization = autocapitalization
         engine.contextDidChange("")
     }
 
     /// Presses keys one second apart, so no two count as a double tap.
-    mutating func press(_ keys: Key...) {
+    mutating func press(_ keys: KeyAction...) {
         for key in keys {
             time += 1
             apply(key)
@@ -24,7 +24,7 @@ private struct Typist {
     }
 
     /// Presses a key right after the previous one.
-    mutating func pressQuickly(_ key: Key) {
+    mutating func pressQuickly(_ key: KeyAction) {
         time += 0.1
         apply(key)
     }
@@ -45,7 +45,7 @@ private struct Typist {
         apply(engine.keepTypedWord(contextBefore: text))
     }
 
-    private mutating func apply(_ key: Key) {
+    private mutating func apply(_ key: KeyAction) {
         // The correction is offered on every press. It is for the engine to
         // decide when to make it.
         let autocorrection = corrections[String(Autocomplete.partialWord(in: text))]
@@ -57,18 +57,21 @@ private struct Typist {
             switch edit {
             case .insert(let inserted): text += inserted
             case .deleteBackward: if !text.isEmpty { text.removeLast() }
+            case .setMarkedText: Issue.record("A typing input method has no marked text")
             }
         }
     }
 }
 
 @Test func doesNotAutoCapitalizeByDefault() {
-    var engine = KeyboardEngine()
+    let autocapitalization = KeyboardSettings().autocapitalization(forField: .sentences)
+    #expect(autocapitalization == .none)
+    var engine = LatinInputMethod(layout: .englishQWERTY)
+    engine.traits.autocapitalization = autocapitalization
     engine.contextDidChange("")
-    #expect(engine.autocapitalization == .none)
     #expect(engine.shift == .off)
 
-    var typist = Typist(autocapitalization: KeyboardEngine().autocapitalization)
+    var typist = Typist(autocapitalization: autocapitalization)
     typist.type("hi. there")
     typist.press(.return)
     typist.type("again")
@@ -177,11 +180,11 @@ private struct Typist {
 }
 
 @Test func changingCapitalizationModeRecomputesShift() {
-    var engine = KeyboardEngine()
-    engine.autocapitalization = .none
+    var engine = LatinInputMethod(layout: .englishQWERTY)
+    engine.traits.autocapitalization = .none
     engine.contextDidChange("")
     #expect(engine.shift == .off)
-    engine.autocapitalization = .sentences
+    engine.traits.autocapitalization = .sentences
     engine.contextDidChange("")
     #expect(engine.shift == .on)
 }
@@ -238,7 +241,49 @@ private struct Typist {
     ("   ", true),
 ])
 func sentenceCapitalization(context: String, expected: Bool) {
-    #expect(KeyboardEngine.shouldCapitalize(after: context, mode: .sentences) == expected)
+    #expect(LatinInputMethod.shouldCapitalize(after: context, mode: .sentences) == expected)
+}
+
+// MARK: - What the keys look like
+
+private func key(_ action: KeyAction, in method: LatinInputMethod) throws -> Key {
+    try #require(method.state.layout.keys.first { $0.key.action == action }).key
+}
+
+@Test func keysFollowShift() throws {
+    var typist = Typist()
+    #expect(try key(.character("q"), in: typist.engine).label == .text("Q"))
+    #expect(try key(.shift, in: typist.engine).label == .symbol("shift.fill"))
+    typist.type("a")
+    #expect(try key(.character("q"), in: typist.engine).label == .text("q"))
+    #expect(try key(.shift, in: typist.engine).label == .symbol("shift"))
+    typist.press(.shift)
+    typist.pressQuickly(.shift)
+    #expect(try key(.shift, in: typist.engine).label == .symbol("capslock.fill"))
+}
+
+@Test func shiftRestylesKeysWithoutMovingThem() {
+    var typist = Typist()
+    let shifted = typist.engine.state.layout
+    typist.press(.shift)
+    #expect(typist.engine.state.layout != shifted)
+    #expect(typist.engine.state.layout.hasSameStructure(as: shifted))
+    typist.press(.page(.numbers))
+    #expect(!typist.engine.state.layout.hasSameStructure(as: shifted))
+}
+
+@Test func returnKeyTakesItsLabelFromTheHost() throws {
+    var method = LatinInputMethod(layout: .englishQWERTY)
+    #expect(try key(.return, in: method) == Key(action: .return, label: .text("return"), style: .modifier))
+    method.traits.returnKeyType = .search
+    #expect(try key(.return, in: method) == Key(action: .return, label: .text("search"), style: .prominent))
+}
+
+@Test func typingKeyboardShowsNoCandidateBar() {
+    var typist = Typist()
+    typist.type("hello")
+    #expect(!typist.engine.state.showsCandidateBar)
+    #expect(typist.engine.state.composition == nil)
 }
 
 // MARK: - Autocorrection
@@ -260,7 +305,7 @@ private func correctingTypist() -> Typist {
 }
 
 @Test func correctionRetypesOnlyWhatDiffers() {
-    var engine = KeyboardEngine()
+    var engine = LatinInputMethod(layout: .englishQWERTY)
     #expect(engine.press(.space, contextBefore: "so thays", at: 1, autocorrection: "that's")
         == [.deleteBackward, .deleteBackward, .insert("t's ")])
     #expect(engine.press(.space, contextBefore: "helo", at: 2, autocorrection: "hello")
@@ -310,7 +355,7 @@ func punctuationCorrectsFinishedWord(punctuation: String) {
 }
 
 @Test func correctsOnlyTheWordBeforeTheCursor() {
-    var engine = KeyboardEngine()
+    var engine = LatinInputMethod(layout: .englishQWERTY)
     // No word is being typed, so there is nothing to replace.
     #expect(engine.press(.space, contextBefore: "thays ", at: 1, autocorrection: "that's") == [.insert(" ")])
     #expect(engine.press(.return, contextBefore: "", at: 2, autocorrection: "that's") == [.insert("\n")])
@@ -455,4 +500,81 @@ func punctuationCorrectsFinishedWord(punctuation: String) {
     typist.press(.space)
     #expect(typist.text == "I think thays ")
     #expect(Autocomplete.english.userWordAction(for: typist.text) == .add("thays"))
+}
+
+// MARK: - Suggestions from a word list
+
+/// Sends events the way `KeyboardSession` does, so the method works out
+/// suggestions and corrections from its own word list.
+private struct SuggestingTypist {
+    var method = LatinInputMethod(layout: .englishQWERTY)
+    var text = ""
+    var time = 0.0
+
+    init(words: [String] = ["the", "that's", "hello", "help", "say"]) {
+        method.traits.autocapitalization = .none
+        method.autocomplete = Autocomplete(words: words)
+        send(.contextChanged)
+    }
+
+    mutating func type(_ string: String) {
+        for character in string {
+            send(.key(character == " " ? .space : .character(String(character))))
+        }
+    }
+
+    mutating func send(_ event: InputEvent) {
+        time += 1
+        let edits = method.handle(event, context: InputContext(textBefore: text, time: time))
+        text = edits.applied(to: text)
+    }
+}
+
+@Test func wordListSuggestsAndCorrects() throws {
+    var typist = SuggestingTypist()
+    #expect(typist.method.state.reservesCandidateBar)
+    typist.type("hel")
+    let suggestions = try #require(typist.method.state.wordSuggestions)
+    #expect(suggestions.words.contains("hello"))
+    typist.send(.suggestion("hello"))
+    #expect(typist.text == "hello ")
+
+    typist.type("teh")
+    #expect(typist.method.state.wordSuggestions?.autocorrection
+        == WordSuggestions.Autocorrection(typed: "teh", replacement: "the"))
+    typist.type(" ")
+    #expect(typist.text == "hello the ")
+}
+
+@Test func keepTypedWordEventSkipsCorrection() {
+    var typist = SuggestingTypist()
+    typist.type("teh")
+    typist.send(.keepTypedWord)
+    #expect(typist.text == "teh ")
+}
+
+@Test func correctionIsForTheWordTheBarShowed() {
+    var typist = SuggestingTypist()
+    typist.type("teh")
+    // The host changes the text without the keyboard hearing of it.
+    typist.text = "tex"
+    typist.send(.key(.space))
+    #expect(typist.text == "tex ")
+}
+
+@Test func lettersAreWeighedOnlyOnTheLettersPage() {
+    var typist = SuggestingTypist()
+    typist.type("hel")
+    #expect(!typist.method.state.characterWeights.isEmpty)
+    typist.send(.key(.page(.numbers)))
+    #expect(typist.method.state.characterWeights.isEmpty)
+}
+
+@Test func fieldWithoutAutocorrectionGetsNoSuggestions() {
+    var typist = SuggestingTypist()
+    typist.method.traits.allowsAutocorrection = false
+    typist.type("teh ")
+    #expect(typist.text == "teh ")
+    #expect(typist.method.state.wordSuggestions == nil)
+    #expect(typist.method.state.characterWeights.isEmpty)
 }

@@ -1,0 +1,12 @@
+OpenKeyboard
+
+Pinyin dictionary data derived from the Android Open Source Project PinyinIME
+(rawdict_utf16_65105_freq.txt). Copyright (c) 2009, The Android Open Source
+Project. Licensed under the Apache License, Version 2.0. The data has been
+filtered and converted to a binary format.
+
+The unmodified source file and its licence are in
+Tools/pinyin/sources/aosp-pinyinime/. The converted data is
+Packages/KeyboardCore/Sources/KeyboardCore/Resources/pinyin.dict, built by
+Tools/pinyin/build_dictionary.py with the corrections in
+Tools/pinyin/overrides.txt.

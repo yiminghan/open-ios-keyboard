@@ -1,0 +1,1 @@
+../Tools/pinyin/sources/aosp-pinyinime/NOTICE

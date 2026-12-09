@@ -1,0 +1,14 @@
+# Corrections applied to the merged word list before the dictionary is built.
+#
+#   remove <word> <syllable>...          drops that reading of the word
+#   set <word> <frequency> <syllable>... adds the reading, or replaces its frequency
+#
+# Frequencies are on the scale of the AOSP list.
+
+# 成都 is read "cheng du"; the list also has it as "cheng dou".
+remove 成都 cheng dou
+
+# 模板 is read "mu ban". The list gives "mo ban" nearly all of the frequency,
+# so move it over.
+remove 模板 mo ban
+set 模板 4845.352438204 mu ban

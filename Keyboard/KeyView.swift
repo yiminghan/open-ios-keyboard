@@ -28,11 +28,22 @@ final class KeyView: UIView {
         }
     }
 
+    /// A small second label above the main one, such as the digit on a 9-key
+    /// pad's letter keys.
+    var secondaryText: String? {
+        didSet {
+            guard secondaryText != oldValue else { return }
+            secondaryLabel.text = secondaryText
+            setNeedsLayout()
+        }
+    }
+
     var isHighlighted = false {
         didSet { updateColors() }
     }
 
     private let label = UILabel()
+    private let secondaryLabel = UILabel()
     private let imageView = UIImageView()
 
     override init(frame: CGRect) {
@@ -50,7 +61,10 @@ final class KeyView: UIView {
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.5
         imageView.contentMode = .center
+        secondaryLabel.textAlignment = .center
+        secondaryLabel.font = .systemFont(ofSize: 11)
         addSubview(label)
+        addSubview(secondaryLabel)
         addSubview(imageView)
         updateColors()
     }
@@ -62,7 +76,14 @@ final class KeyView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        label.frame = bounds.insetBy(dx: 2, dy: 0)
+        if secondaryText == nil {
+            label.frame = bounds.insetBy(dx: 2, dy: 0)
+        } else {
+            let secondaryHeight = min(16, bounds.height / 3)
+            secondaryLabel.frame = CGRect(x: 2, y: 2, width: bounds.width - 4, height: secondaryHeight)
+            label.frame = bounds.insetBy(dx: 2, dy: 0)
+                .inset(by: UIEdgeInsets(top: secondaryHeight, left: 0, bottom: 2, right: 0))
+        }
         imageView.frame = bounds
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
     }
@@ -93,11 +114,12 @@ final class KeyView: UIView {
         }
         let foreground: UIColor = style == .prominent && !isHighlighted ? .white : .label
         label.textColor = foreground
+        secondaryLabel.textColor = style == .prominent && !isHighlighted ? .white : .secondaryLabel
         imageView.tintColor = foreground
     }
 }
 
-private extension UIColor {
+extension UIColor {
     static let characterKey = UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.42, alpha: 1) : .white
     }

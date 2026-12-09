@@ -1,16 +1,27 @@
 import Foundation
 
-/// A change to make to the text being edited.
-public enum TextEdit: Equatable, Sendable {
-    case insert(String)
-    case deleteBackward
+/// The keys of a Latin-script keyboard, page by page and row by row. The
+/// bottom row (page switch, globe, space, return) is the same shape on every
+/// page, so `LatinInputMethod` adds it rather than each layout repeating it.
+public struct LatinLayout: Sendable {
+    public var pages: [KeyboardPage: [[KeySlot]]]
+
+    public init(pages: [KeyboardPage: [[KeySlot]]]) {
+        self.pages = pages
+    }
+
+    /// A row of keys that each type one character of `string`.
+    public static func characters(_ string: String, width: KeySlot.Width = .units(1)) -> [KeySlot] {
+        string.map { KeySlot(.character(String($0)), width: width) }
+    }
 }
 
-/// The typing rules: shift, page switching, auto-capitalization, the
-/// double-space period, accepting a suggested word, and making and undoing
-/// automatic corrections. It knows nothing about UIKit. Key presses go in with
-/// the text before the cursor, and the edits to make come out.
-public struct KeyboardEngine: Sendable {
+/// Typing for languages written in a Latin alphabet: each key inserts its
+/// character straight away, with shift, page switching, auto-capitalization
+/// and the double-space period. Given an `Autocomplete`, it also suggests
+/// words, makes and undoes automatic corrections, and says which letters are
+/// likely next. A language supplies only its `LatinLayout`.
+public struct LatinInputMethod: InputMethod, Sendable {
     public enum ShiftState: Sendable {
         case off
         /// Capitalizes the next letter only.
@@ -19,28 +30,28 @@ public struct KeyboardEngine: Sendable {
         case locked
     }
 
-    public enum Autocapitalization: Sendable {
-        case none
-        case words
-        case sentences
-        case allCharacters
-    }
-
+    public let layout: LatinLayout
     public private(set) var page: KeyboardPage = .letters
     public private(set) var shift: ShiftState = .off
 
-    public var autocapitalization: Autocapitalization = .none {
+    public var traits = HostTraits() {
         didSet {
             // Makes the next `contextDidChange` recompute shift under the new
             // mode even if the text is the same.
-            if autocapitalization != oldValue { knownContext = nil }
+            if traits.autocapitalization != oldValue.autocapitalization { knownContext = nil }
+            if traits.allowsAutocorrection != oldValue.allowsAutocorrection { refreshSuggestions() }
         }
+    }
+    /// The words to suggest and correct to. Without them, or in a field that
+    /// does not allow autocorrection, keys only type.
+    public var autocomplete: Autocomplete? {
+        didSet { refreshSuggestions() }
     }
     public var doubleSpaceInsertsPeriod = true
     /// How close two presses must be to count as a double tap.
     public var doubleTapInterval: TimeInterval = 0.3
 
-    private var lastPress: (key: Key, time: TimeInterval)?
+    private var lastPress: (key: KeyAction, time: TimeInterval)?
     private var knownContext: String?
     /// Whether the text ends in the space that came with a suggestion.
     private var spaceFollowsSuggestion = false
@@ -49,6 +60,11 @@ public struct KeyboardEngine: Sendable {
     /// A word the user took back a correction of. It is not corrected again
     /// while the cursor stays at the end of it.
     private var keptWord: String?
+    /// The text before the cursor that `suggestions` and `characterWeights`
+    /// are for.
+    private var suggestionContext = ""
+    private var suggestions: WordSuggestions?
+    private var characterWeights: [Character: Double] = [:]
 
     /// A word that was replaced as it was finished.
     private struct Correction: Sendable {
@@ -59,7 +75,96 @@ public struct KeyboardEngine: Sendable {
         var replacement: String
     }
 
-    public init() {}
+    public init(layout: LatinLayout) {
+        self.layout = layout
+    }
+
+    // MARK: - InputMethod
+
+    public var state: InputMethodState {
+        let pageSwitch: KeyboardPage = page == .letters ? .numbers : .letters
+        let rows = (layout.pages[page] ?? []) + [KeySlot.bottomRow(pageSwitch: pageSwitch, traits: traits)]
+        return InputMethodState(
+            layout: KeyboardLayout(rows: rows.map { row in
+                row.map { KeySlot(styled($0.key), width: $0.width) }
+            }),
+            wordSuggestions: suggestions,
+            // Only letters are weighed, so other pages keep even touch frames.
+            characterWeights: page == .letters ? characterWeights : [:],
+            // The bar stays up for as long as there are words to suggest,
+            // so the keyboard does not change height as suggestions come and go.
+            reservesCandidateBar: autocomplete != nil
+        )
+    }
+
+    public mutating func handle(_ event: InputEvent, context: InputContext) -> [TextEdit] {
+        let edits: [TextEdit]
+        switch event {
+        case .key(let key):
+            // The correction the bar is showing. A host app can change its
+            // text without saying so, and then the correction is for a word
+            // that is no longer there.
+            let typed = Autocomplete.partialWord(in: context.textBefore)
+            let autocorrection = suggestions?.autocorrection.flatMap { $0.typed == typed ? $0.replacement : nil }
+            edits = press(key, contextBefore: context.textBefore, at: context.time, autocorrection: autocorrection)
+        case .suggestion(let word):
+            edits = accept(suggestion: word, contextBefore: context.textBefore)
+        case .keepTypedWord:
+            edits = keepTypedWord(contextBefore: context.textBefore)
+        case .contextChanged:
+            contextDidChange(context.textBefore)
+            // The system reports every change, the keyboard's own included,
+            // so most of these are for text the suggestions are already for.
+            guard context.textBefore != suggestionContext else { return [] }
+            edits = []
+        case .candidate, .alternative, .endComposition:
+            return []
+        }
+        suggestionContext = edits.applied(to: context.textBefore)
+        refreshSuggestions()
+        return edits
+    }
+
+    /// Looks up the words to offer for `suggestionContext`.
+    private mutating func refreshSuggestions() {
+        guard let autocomplete, traits.allowsAutocorrection else {
+            suggestions = nil
+            characterWeights = [:]
+            return
+        }
+        let context = suggestionContext
+        let lookup = autocomplete.lookup(for: context)
+        let autocorrection = isAutocorrectionSuppressed(for: context) ? nil : lookup.autocorrection.map {
+            WordSuggestions.Autocorrection(typed: String(Autocomplete.partialWord(in: context)), replacement: $0)
+        }
+        suggestions = WordSuggestions(
+            words: lookup.suggestions,
+            autocorrection: autocorrection,
+            userWordAction: autocomplete.userWordAction(for: context)
+        )
+        characterWeights = autocomplete.nextCharacterWeights(for: context)
+    }
+
+    /// Gives a key the look the current shift state and host call for.
+    private func styled(_ key: Key) -> Key {
+        var key = key
+        switch key.action {
+        case .character(let character) where shift != .off:
+            key.label = .text(character.uppercased())
+            key.labelSize = .medium
+        case .shift where shift != .off:
+            key.label = .symbol(shift == .locked ? "capslock.fill" : "shift.fill")
+            key.style = .character
+        case .return:
+            key.label = .text(traits.returnKeyType.englishTitle)
+            key.style = traits.returnKeyType == .default ? .modifier : .prominent
+        default:
+            break
+        }
+        return key
+    }
+
+    // MARK: - Typing rules
 
     /// Handles a key press and returns the edits to apply, in order.
     ///
@@ -71,7 +176,7 @@ public struct KeyboardEngine: Sendable {
     ///     this press finishes it, as a space, a return or punctuation does.
     ///     Backspace straight afterwards puts the word back as it was typed.
     public mutating func press(
-        _ key: Key,
+        _ key: KeyAction,
         contextBefore: String,
         at time: TimeInterval,
         autocorrection: String? = nil
@@ -151,7 +256,7 @@ public struct KeyboardEngine: Sendable {
         case .page(let newPage):
             page = newPage
 
-        case .globe:
+        case .globe, .nextInputMode, .custom:
             break
         }
 
@@ -203,7 +308,7 @@ public struct KeyboardEngine: Sendable {
     }
 
     private mutating func didEdit(_ edits: [TextEdit], after contextBefore: String) {
-        let context = Self.applying(edits, to: contextBefore)
+        let context = edits.applied(to: contextBefore)
         knownContext = context
         didMoveOn(to: context)
         updateAutomaticShift(for: context)
@@ -220,7 +325,7 @@ public struct KeyboardEngine: Sendable {
 
     private mutating func updateAutomaticShift(for context: String) {
         guard shift != .locked else { return }
-        shift = Self.shouldCapitalize(after: context, mode: autocapitalization) ? .on : .off
+        shift = Self.shouldCapitalize(after: context, mode: traits.autocapitalization) ? .on : .off
     }
 
     static func shouldCapitalize(after context: String, mode: Autocapitalization) -> Bool {
@@ -260,19 +365,6 @@ public struct KeyboardEngine: Sendable {
         return kept < new.count ? edits + [.insert(String(new.dropFirst(kept)))] : edits
     }
 
-    private static func applying(_ edits: [TextEdit], to context: String) -> String {
-        var context = context
-        for edit in edits {
-            switch edit {
-            case .insert(let text):
-                context += text
-            case .deleteBackward:
-                if !context.isEmpty { context.removeLast() }
-            }
-        }
-        return context
-    }
-
     private static let sentenceTerminators: Set<Character> = [".", "!", "?"]
     private static let closingPunctuation: Set<Character> = ["\"", "'", ")", "]", "}", "”", "’"]
     /// Punctuation that belongs right after a word, with no space between.
@@ -280,4 +372,22 @@ public struct KeyboardEngine: Sendable {
     /// Punctuation that finishes the word before it and triggers any pending
     /// autocorrection, including closing quotes and brackets.
     private static let punctuationFinishingWord: Set<String> = punctuationJoiningWord.union([")", "]", "}", "\""])
+}
+
+extension ReturnKeyType {
+    /// The return key's label on an English keyboard.
+    public var englishTitle: String {
+        switch self {
+        case .default: "return"
+        case .go: "go"
+        case .search: "search"
+        case .join: "join"
+        case .next: "next"
+        case .route: "route"
+        case .send: "send"
+        case .done: "done"
+        case .continue: "continue"
+        case .emergencyCall: "emergency"
+        }
+    }
 }

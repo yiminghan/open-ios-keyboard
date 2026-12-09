@@ -406,7 +406,7 @@ public struct Autocomplete: Sendable {
         // Opening quotes or brackets before the first word of a sentence, as
         // in `"Teh`, do not make the shift deliberate.
         let withoutOpening = String(before.reversed().drop { openingPunctuation.contains($0) }.reversed())
-        return !KeyboardEngine.shouldCapitalize(after: withoutOpening, mode: .sentences)
+        return !LatinInputMethod.shouldCapitalize(after: withoutOpening, mode: .sentences)
     }
 
     /// Whether replacing `typed` with `word` would change nothing but the
@@ -803,14 +803,18 @@ extension Autocomplete {
 
     /// The distance between the centers of every pair of letter keys, row by
     /// row for the first letter of the pair. It is measured on the English
-    /// layout, drawn so that a key is one unit wide and one unit tall. A
-    /// letter with no key is infinitely far from every other.
+    /// QWERTY letters, drawn so that a key is one unit wide and one unit tall.
+    /// A letter with no key is infinitely far from every other.
     private static let keyDistances: [Double] = {
-        let rows = KeyboardLayout.english.rows(for: .letters, showsGlobe: false)
-        let frames = KeyboardGeometry.frames(for: rows, in: CGSize(width: 10, height: 4), keySpacing: .zero)
+        let layout = KeyboardLayout(rows: LatinLayout.englishQWERTY.pages[.letters] ?? [])
+        let frames = KeyboardGeometry.frames(
+            for: layout,
+            in: CGSize(width: layout.columns, height: layout.rows),
+            keySpacing: .zero
+        )
         var centers = [CGPoint?](repeating: nil, count: plainLetters.count)
         for frame in frames {
-            guard case .character(let text) = frame.key, text.utf8.count == 1,
+            guard case .character(let text) = frame.key.action, text.utf8.count == 1,
                   let letter = text.utf8.first, plainLetters.contains(letter)
             else { continue }
             let center = CGPoint(x: frame.visualFrame.midX, y: frame.visualFrame.midY)

@@ -33,6 +33,12 @@ public struct KeyboardSettings: Equatable, Sendable {
         autoCapitalize && !skipAllAutoCapitalization
     }
 
+    /// The automatic capitalization to use in a field that asks for
+    /// `fieldAutocapitalization`: none at all unless automatic shift is on.
+    public func autocapitalization(forField fieldAutocapitalization: Autocapitalization) -> Autocapitalization {
+        allowsAutoShift ? fieldAutocapitalization : .none
+    }
+
     /// Whether autocorrect and suggestions may capitalize lowercase words to
     /// match their listed spelling (such as "i" -> "I" or "monday" -> "Monday").
     public var allowsWordAutoCapitalization: Bool {

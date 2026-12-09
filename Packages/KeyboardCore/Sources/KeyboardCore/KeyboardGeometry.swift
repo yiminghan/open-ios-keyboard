@@ -1,69 +1,50 @@
 import CoreGraphics
 
-/// Where a key sits in the keyboard.
+/// Where a key sits in the keyboard, in points.
 public struct KeyFrame: Equatable, Sendable {
     public var key: Key
-    /// The area that counts as a press. Touch frames tile the whole keyboard,
-    /// so a press in the gap between two keys still lands on one of them.
+    /// The area that counts as a press.
     public var touchFrame: CGRect
     /// The area the key is drawn in.
     public var visualFrame: CGRect
 }
 
 public enum KeyboardGeometry {
-    /// Lays rows out top to bottom in equal-height bands. The result has one
-    /// frame per key, in row order.
-    ///
-    /// A row whose fixed widths add up to less than the full row and that has
-    /// no flexible key is centered, and its outer keys' touch frames stretch to
-    /// the keyboard edges.
+    /// Stretches a layout's grid over `size`. The result has one frame per
+    /// key, in the layout's order.
     public static func frames(
-        for rows: [[KeySlot]],
+        for layout: KeyboardLayout,
         in size: CGSize,
         keySpacing: CGSize
     ) -> [KeyFrame] {
-        guard !rows.isEmpty, size.width > 0, size.height > 0 else { return [] }
-
-        let unit = size.width / KeyboardLayout.unitsPerRow
-        let rowHeight = size.height / CGFloat(rows.count)
-        var frames: [KeyFrame] = []
-
-        for (rowIndex, row) in rows.enumerated() {
-            let fixedUnits = row.reduce(0.0) { total, slot in
-                if case .units(let units) = slot.width { total + units } else { total }
-            }
-            let flexibleCount = row.count { $0.width == .flexible }
-            let spareUnits = max(0, KeyboardLayout.unitsPerRow - fixedUnits)
-            let flexibleUnits = flexibleCount > 0 ? spareUnits / Double(flexibleCount) : 0
-
-            var x = flexibleCount > 0 ? 0 : CGFloat(spareUnits / 2) * unit
-            let y = CGFloat(rowIndex) * rowHeight
-
-            for (index, slot) in row.enumerated() {
-                let units: Double = switch slot.width {
-                case .units(let units): units
-                case .flexible: flexibleUnits
-                }
-                let slotFrame = CGRect(x: x, y: y, width: CGFloat(units) * unit, height: rowHeight)
-                x = slotFrame.maxX
-
-                var touchFrame = slotFrame
-                if index == 0 {
-                    touchFrame.size.width = touchFrame.maxX
-                    touchFrame.origin.x = 0
-                }
-                if index == row.count - 1 {
-                    touchFrame.size.width = size.width - touchFrame.minX
-                }
-
-                frames.append(KeyFrame(
-                    key: slot.key,
-                    touchFrame: touchFrame,
-                    visualFrame: slotFrame.insetBy(dx: keySpacing.width / 2, dy: keySpacing.height / 2)
-                ))
-            }
+        guard let scale = scale(for: layout, in: size) else { return [] }
+        return layout.keys.map { placement in
+            KeyFrame(
+                key: placement.key,
+                touchFrame: placement.touchFrame.applying(scale),
+                visualFrame: placement.frame.applying(scale)
+                    .insetBy(dx: keySpacing.width / 2, dy: keySpacing.height / 2)
+            )
         }
-        return frames
+    }
+
+    /// Where the list of alternatives goes, drawn like a key in the room the
+    /// layout leaves for it. `nil` if the layout leaves none.
+    public static func alternativesFrame(
+        for layout: KeyboardLayout,
+        in size: CGSize,
+        keySpacing: CGSize
+    ) -> CGRect? {
+        guard let frame = layout.alternativesFrame, let scale = scale(for: layout, in: size) else { return nil }
+        return frame.applying(scale).insetBy(dx: keySpacing.width / 2, dy: keySpacing.height / 2)
+    }
+
+    private static func scale(for layout: KeyboardLayout, in size: CGSize) -> CGAffineTransform? {
+        guard layout.columns > 0, layout.rows > 0, size.width > 0, size.height > 0 else { return nil }
+        return CGAffineTransform(
+            scaleX: size.width / CGFloat(layout.columns),
+            y: size.height / CGFloat(layout.rows)
+        )
     }
 
     /// The index of the key a touch at `point` presses, or nil if it is
@@ -93,7 +74,7 @@ public enum KeyboardGeometry {
 
         var best = (index: baseIndex, score: CGFloat.infinity)
         for (index, frame) in frames.enumerated() {
-            guard case .character(let text) = frame.key else { continue }
+            guard case .character(let text) = frame.key.action else { continue }
             let touchFrame = frame.touchFrame
             let distance = hypot(
                 max(touchFrame.minX - point.x, 0, point.x - touchFrame.maxX) / cellWidth,
@@ -119,6 +100,6 @@ public enum KeyboardGeometry {
 
 private extension Key {
     var isCharacter: Bool {
-        if case .character = self { true } else { false }
+        if case .character = action { true } else { false }
     }
 }

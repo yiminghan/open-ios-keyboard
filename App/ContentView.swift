@@ -69,6 +69,9 @@ struct ContentView: View {
                         """)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    NavigationLink("All Acknowledgements") {
+                        AcknowledgementsView()
+                    }
                 }
             }
             .navigationTitle("OpenKeyboard")
