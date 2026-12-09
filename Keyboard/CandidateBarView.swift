@@ -1,15 +1,8 @@
 import KeyboardCore
 import UIKit
 
-/// The strip above the keys: the input method's candidates in a row that
-/// scrolls sideways, led by the composing text when the method shows it here
-/// rather than as marked text in the host.
-///
-/// An input method can report a couple of hundred candidates on every key
-/// press, so only the ones scrolled into view get a view.
 final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     struct Model: Equatable {
-        /// Composing text to show ahead of the candidates.
         var composingText: String?
         var candidates: [Candidate] = []
     }
@@ -23,6 +16,9 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
 
     var onSelect: ((Candidate) -> Void)?
 
+    private static let minItemWidth: CGFloat = 40
+    private static let itemHorizontalPadding: CGFloat = 20
+
     private let composingLabel = UILabel()
     private let collectionView: UICollectionView
 
@@ -33,8 +29,7 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
         flowLayout.minimumInteritemSpacing = 0
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: flowLayout)
         super.init(frame: frame)
-        // See `KeyboardView`: a fully transparent keyboard area gets no touches.
-        backgroundColor = UIColor(white: 1, alpha: 0.001)
+        backgroundColor = .hitTestClear
         clipsToBounds = true
 
         composingLabel.font = .systemFont(ofSize: 15)
@@ -50,8 +45,7 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
         collectionView.delegate = self
         collectionView.register(CandidateCell.self, forCellWithReuseIdentifier: CandidateCell.reuseIdentifier)
         if #available(iOS 26.0, *) {
-            // Otherwise the system blurs the candidates, which sit at the very
-            // top of the keyboard, as content scrolling under a bar.
+            // Prevent iOS 26 from blurring top-edge candidates under an assumed bar.
             collectionView.topEdgeEffect.isHidden = true
             collectionView.leftEdgeEffect.isHidden = true
             collectionView.rightEdgeEffect.isHidden = true
@@ -83,7 +77,6 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
         composingLabel.isHidden = model.composingText?.isEmpty ?? true
         guard candidatesChanged else { return }
         collectionView.reloadData()
-        // A new list starts from its best candidate.
         collectionView.contentOffset = .zero
     }
 
@@ -100,8 +93,6 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
         }
         return title
     }
-
-    // MARK: - Collection view
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         model.candidates.count
@@ -129,8 +120,10 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
         sizeForItemAt indexPath: IndexPath
     ) -> CGSize {
         guard model.candidates.indices.contains(indexPath.item) else { return .zero }
-        // Room around the text, and never too narrow to hit.
-        let width = max(40, ceil(Self.title(for: model.candidates[indexPath.item]).size().width) + 20)
+        let width = max(
+            Self.minItemWidth,
+            ceil(Self.title(for: model.candidates[indexPath.item]).size().width) + Self.itemHorizontalPadding
+        )
         return CGSize(width: width, height: max(1, collectionView.bounds.height))
     }
 

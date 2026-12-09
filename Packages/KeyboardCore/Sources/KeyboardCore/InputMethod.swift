@@ -1,34 +1,28 @@
 import Foundation
 
-/// A change to make to the text being edited.
 public enum TextEdit: Equatable, Sendable {
-    /// Inserts text at the cursor. If the host is showing marked text, the
-    /// inserted text replaces it.
+    /// Insertion replaces any marked text.
     case insert(String)
     case deleteBackward
-    /// Shows text at the cursor as marked (still being composed), replacing
-    /// any marked text already there. An empty string removes the marked text.
-    ///
-    /// `KeyboardSession` adds these from `InputMethodState.composition`; input
-    /// methods do not return them.
+    /// Replaces marked text. An empty string clears it.
     case setMarkedText(String)
 }
 
 extension [TextEdit] {
-    /// The text before the cursor after these edits, leaving marked text out.
+    /// Projects committed text only. Marked text is tracked separately.
     func applied(to context: String) -> String {
-        var context = context
+        var committedText = context
         for edit in self {
             switch edit {
             case .insert(let text):
-                context += text
+                committedText += text
             case .deleteBackward:
-                if !context.isEmpty { context.removeLast() }
+                if !committedText.isEmpty { committedText.removeLast() }
             case .setMarkedText:
                 break
             }
         }
-        return context
+        return committedText
     }
 }
 
@@ -39,8 +33,6 @@ public enum Autocapitalization: Sendable {
     case allCharacters
 }
 
-/// What the host's return key does. Input methods pick the label, so each can
-/// use its own language.
 public enum ReturnKeyType: Sendable {
     case `default`
     case go
@@ -54,18 +46,13 @@ public enum ReturnKeyType: Sendable {
     case emergencyCall
 }
 
-/// What an input method needs to know about where it is typing.
 public struct HostTraits: Equatable, Sendable {
     public var autocapitalization: Autocapitalization
     public var returnKeyType: ReturnKeyType
-    /// Whether the layout must include a `.globe` key.
     public var showsGlobeKey: Bool
-    /// When set, the layout should include a `.nextInputMode` key with this
-    /// label. `KeyboardSession` sets it when more than one mode is enabled.
+    /// When present, show a `.nextInputMode` key with this label.
     public var inputModeSwitchLabel: String?
-    /// Whether the field wants words suggested and corrected, and likely
-    /// letters favored. A field that turns autocorrection off, or asks for a
-    /// URL or an email address, does not.
+    /// Gates corrections, suggestions, and predictive touch weighting, including for URL and email fields.
     public var allowsAutocorrection: Bool
 
     public init(
@@ -83,14 +70,10 @@ public struct HostTraits: Equatable, Sendable {
     }
 }
 
-/// One choice an input method offers, such as a word for the current
-/// composition.
 public struct Candidate: Hashable, Sendable, Identifiable {
-    /// Identifies the candidate within the list it was reported in. The input
-    /// method chooses it, typically an index into its own results.
+    /// Unique within the list that contains this candidate.
     public var id: Int
     public var text: String
-    /// Extra text to show with the candidate, such as its reading.
     public var annotation: String?
 
     public init(id: Int, text: String, annotation: String? = nil) {
@@ -100,17 +83,15 @@ public struct Candidate: Hashable, Sendable, Identifiable {
     }
 }
 
-/// Text the user is still composing: typed, but not yet committed to the host.
 public struct Composition: Hashable, Sendable {
     public enum Presentation: Hashable, Sendable {
-        /// As marked text in the host's text field.
+        /// Uses marked text in the host field.
         case inline
-        /// In the candidate bar, leaving the host's text untouched.
+        /// Leaves the host field untouched.
         case bar
     }
 
-    /// What to show the user, which need not be the raw input: a 9-key method
-    /// holding "64426" might show "ni'hao".
+    /// Display text may differ from raw keystrokes.
     public var text: String
     public var presentation: Presentation
 
@@ -120,11 +101,7 @@ public struct Composition: Hashable, Sendable {
     }
 }
 
-/// Words offered for the word before the cursor by an input method that types
-/// directly, for the suggestion bar.
 public struct WordSuggestions: Equatable, Sendable {
-    /// A replacement that will be made for the word being typed when it is
-    /// finished.
     public struct Autocorrection: Equatable, Sendable {
         public var typed: String
         public var replacement: String
@@ -135,12 +112,10 @@ public struct WordSuggestions: Equatable, Sendable {
         }
     }
 
-    /// Best first. Picking one comes back as `InputEvent.suggestion`.
+    /// Ranked best first.
     public var words: [String]
-    /// Shown with the word as typed, which `InputEvent.keepTypedWord` keeps.
     public var autocorrection: Autocorrection?
-    /// What the bar can offer to do with the user's own words when it has no
-    /// words to show.
+    /// Offered when there are no suggestions to display.
     public var userWordAction: Autocomplete.UserWordAction?
 
     public init(
@@ -154,27 +129,16 @@ public struct WordSuggestions: Equatable, Sendable {
     }
 }
 
-/// Everything the keyboard draws for an input method. The views render this
-/// and nothing else, so anything a method wants on screen goes here.
 public struct InputMethodState: Equatable, Sendable {
     public var layout: KeyboardLayout
-    /// `nil` when nothing is being composed.
     public var composition: Composition?
-    /// Ranked choices for the composition, best first, for the candidate bar.
+    /// Ranked best first.
     public var candidates: [Candidate]
-    /// A second list to choose from besides the candidates, such as the
-    /// pinyin syllables the digits typed so far on a 9-key pad could stand
-    /// for. Choices come back as `InputEvent.alternative`.
     public var alternatives: [Candidate]
-    /// Words for the bar above the keys while nothing is being composed, for
-    /// a method that types directly. `nil` when it has none to offer.
     public var wordSuggestions: WordSuggestions?
-    /// How likely each character is to be typed next, from 0 to 1. A likely
-    /// character's key takes touches that land just outside it; nothing is
-    /// drawn differently.
+    /// Next-character likelihoods from 0 to 1. Affect hit testing only.
     public var characterWeights: [Character: Double]
-    /// Keeps the candidate bar on screen even while it is empty, so the
-    /// keyboard does not change height each time composing starts and ends.
+    /// Keeps keyboard height stable when composition starts or ends.
     public var reservesCandidateBar: Bool
 
     public init(
@@ -199,48 +163,28 @@ public struct InputMethodState: Equatable, Sendable {
         reservesCandidateBar || !candidates.isEmpty || composition?.presentation == .bar
     }
 
-    /// The marked text the host should be showing.
     var markedText: String {
         composition?.presentation == .inline ? composition?.text ?? "" : ""
     }
 }
 
-/// Something that happened which the input method should react to.
 public enum InputEvent: Equatable, Sendable {
-    /// A key from the method's own layout was pressed.
     case key(KeyAction)
-    /// The user picked one of `InputMethodState.candidates`.
     case candidate(Candidate)
-    /// The user picked one of `InputMethodState.alternatives`.
     case alternative(Candidate)
-    /// The user picked a word from `InputMethodState.wordSuggestions`, the
-    /// autocorrection among them.
     case suggestion(String)
-    /// The user chose to finish the word being typed as it is, rather than
-    /// have `WordSuggestions.autocorrection` replace it.
     case keepTypedWord
-    /// The text or cursor may have changed for a reason other than this
-    /// keyboard's last edits, such as the user moving the cursor or the
-    /// keyboard appearing. The system also reports the keyboard's own edits
-    /// this way, so methods should compare against the text they expect.
-    ///
-    /// A composing method that finds the change was not its own should drop
-    /// its composition and return no edits: the host has already settled the
-    /// marked text (text fields commit it as it is), and the session then
-    /// leaves the host's text alone.
+    /// Includes echoes of the keyboard’s own edits. Compare with the expected context.
+    /// For an external change, drop composition without edits because the host has settled its marked text.
     case contextChanged
-    /// The method is about to be put away (mode switch, keyboard dismissed).
-    /// It should return edits that commit or drop what is being composed and
-    /// end up with no composition.
+    /// On mode switch or dismissal, commit or discard pending composition and clear it from state.
     case endComposition
 }
 
 public struct InputContext: Equatable, Sendable {
-    /// The text before the cursor, as far back as the host app provides it.
-    /// While the host shows marked text, whether that text is included is up
-    /// to the host.
+    /// Host-provided context may be truncated and may include marked text.
     public var textBefore: String
-    /// When the event happened, on any monotonic clock.
+    /// Event time on a monotonic clock.
     public var time: TimeInterval
 
     public init(textBefore: String, time: TimeInterval) {
@@ -249,33 +193,17 @@ public struct InputContext: Equatable, Sendable {
     }
 }
 
-/// The logic of one keyboard type of one language: it decides which keys to
-/// show and what key presses do.
-///
-/// Events go in, the text edits to commit come out, and `state` says what to
-/// draw afterwards. A method that types directly (English) returns an insert
-/// per key. A method that composes (pinyin) returns nothing while keys build
-/// up its buffer, reports the buffer and candidates through `state`, and
-/// returns an insert when the user commits.
-///
-/// Only the active method is kept alive: `KeyboardSession` creates it when its
-/// mode is switched to and releases it when switched away from. So a method
-/// can hold a large dictionary, and should load it lazily from its own
-/// initializer or first use rather than from static storage.
+/// The session owns only the active method. Load large method-specific data per instance as needed.
 public protocol InputMethod {
-    /// Set by the session before the first event and whenever the host
-    /// changes. `state` must reflect it.
+    /// Set before the first event and on host changes. State must reflect these traits.
     var traits: HostTraits { get set }
 
-    /// The words to suggest and correct to for the method's language, set by
-    /// the session once they have loaded. A method that does not suggest
-    /// words can leave this out and ignore it.
+    /// Supplied once dictionaries load. Methods without suggestions can use the default no-op.
     var autocomplete: Autocomplete? { get set }
 
     var state: InputMethodState { get }
 
-    /// Handles an event and returns the edits to apply, in order. Return only
-    /// `.insert` and `.deleteBackward`; marked text follows from `state`.
+    /// Return ordered inserts and deletes. The session derives marked-text edits from state.
     mutating func handle(_ event: InputEvent, context: InputContext) -> [TextEdit]
 }
 

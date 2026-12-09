@@ -1,14 +1,9 @@
 import UIKit
 
-/// Draws one key. It takes no touches itself: `KeyboardView` tracks them for
-/// the whole keyboard and tells each key when to highlight.
 final class KeyView: UIView {
     enum Style {
-        /// A key that types a character.
         case character
-        /// Shift, backspace, page switches and the like.
         case modifier
-        /// A return key with a specific action, such as "search".
         case prominent
     }
 
@@ -28,8 +23,6 @@ final class KeyView: UIView {
         }
     }
 
-    /// A small second label above the main one, such as the digit on a 9-key
-    /// pad's letter keys.
     var secondaryText: String? {
         didSet {
             guard secondaryText != oldValue else { return }
@@ -120,6 +113,9 @@ final class KeyView: UIView {
 }
 
 extension UIColor {
+    /// Keyboard extensions ignore touches on fully transparent pixels.
+    static let hitTestClear = UIColor(white: 1, alpha: 0.001)
+
     static let characterKey = UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.42, alpha: 1) : .white
     }

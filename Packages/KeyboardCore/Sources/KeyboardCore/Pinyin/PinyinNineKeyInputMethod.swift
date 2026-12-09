@@ -1,58 +1,43 @@
 import CoreGraphics
 import Foundation
 
-/// Pinyin on a 9-key pad (九宫格): each of the keys 2 to 9 stands for three
-/// or four letters, the digits typed are read as pinyin with the help of the
-/// dictionary, and the user picks the text from the candidates.
-///
-/// - The composition is shown as the likeliest pinyin for the digits, such as
-///   "ni'hao" for 64426.
-/// - Picking a candidate commits it. If it stands for only the first digits,
-///   the rest stay in the composition.
-/// - Space picks the first candidate, return commits the pinyin letters, and
-///   backspace takes back the last digit.
-/// - `alternatives` lists the ways to read the next syllable. Picking one
-///   holds the candidates to that reading.
-/// - The "1" key separates syllables while composing ("xi'an"), and offers
-///   punctuation otherwise.
+/// Pinyin on a 9-key pad (九宫格). A candidate covering only the leading digits
+/// leaves the rest composing; `alternatives` pin the next syllable's reading;
+/// "1" separates syllables while composing ("xi'an") and offers punctuation otherwise.
 public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
-    /// A reading the user picked for some digits.
     private struct Pin: Sendable {
         var letters: [UInt8]
-        /// A whole syllable, rather than the start of one such as "zh".
+        /// `false` for the start of a syllable, such as "zh".
         var isComplete: Bool
     }
 
     public var traits = HostTraits()
     public private(set) var page: KeyboardPage = .letters
 
-    /// `nil` if the dictionary could not be loaded. The keys still work then,
-    /// but there are no candidates.
+    /// `nil` without a dictionary: keys still work, with no candidates.
     private let engine: PinyinEngine?
 
-    /// The digits being composed, as ASCII "2" to "9".
+    /// ASCII "2" to "9".
     private var codes: [UInt8] = []
-    /// Where the user put a syllable separator: before the code at each position.
+    /// Each separator sits before the code at its position.
     private var separators: Set<Int> = []
-    /// Readings picked for the leading codes, in order. Only the last one can
-    /// be incomplete.
+    /// Only the last pin can be incomplete.
     private var pins: [Pin] = []
     private var analysis = PinyinAnalysis()
     private var readings: [PinyinReading] = []
     private var isPickingPunctuation = false
 
-    /// The text before the composition, as last worked out.
     private var textBeforeComposition: String?
-    /// What the host may report as the text before the cursor if nothing but
-    /// this keyboard has changed it: the last few states, since reports can
-    /// lag behind the edits.
+    /// Recent states we produced; host context reports can lag behind edits.
     private var expectedContexts: [String] = []
 
     static let maximumCodes = 40
+    private static let maximumExpectedContexts = 8
+    private static let separatorCode = UInt8(ascii: "1")
+    private static let digitCodes = UInt8(ascii: "1")...UInt8(ascii: "9")
     static let clearKey = "重输"
     static let punctuation = ["，", "。", "？", "！", "、", "：", "；", "…", "～", "“", "”", "（", "）", "《", "》", "@"]
 
-    /// Creates the method with the dictionary that ships with the keyboard.
     public init() {
         self.init(dictionary: try? PinyinDictionary.bundled())
     }
@@ -61,27 +46,21 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         self.init(dictionary: dictionary, coding: .nineKey)
     }
 
-    /// For tests that run many methods side by side, which pass each its own
-    /// copy of the coding so the threads do not share one.
+    /// Lets parallel tests give each method its own coding copy.
     init(dictionary: PinyinDictionary?, coding: PinyinKeyCoding) {
         engine = dictionary?.index(for: coding).map(PinyinEngine.init)
     }
 
-    /// Whether the dictionary was found and could be read.
     public var hasDictionary: Bool { engine != nil }
-
-    // MARK: - State
 
     private var isComposing: Bool { !codes.isEmpty }
 
-    /// The pinyin shown for the digits, such as "ni'hao".
     private var compositionText: String {
         guard !analysis.reading.isEmpty else { return String(decoding: codes, as: UTF8.self) }
         let text = analysis.reading.map(PinyinEngine.displayForm(ofSyllable:)).joined(separator: "'")
         return separators.contains(codes.count) ? text + "'" : text
     }
 
-    /// The pinyin as plain letters, for committing as it is.
     private var compositionLetters: String {
         analysis.reading.isEmpty ? String(decoding: codes, as: UTF8.self) : analysis.reading.joined()
     }
@@ -104,8 +83,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             reservesCandidateBar: true
         )
     }
-
-    // MARK: - Events
 
     public mutating func handle(_ event: InputEvent, context: InputContext) -> [TextEdit] {
         if event == .contextChanged {
@@ -159,11 +136,10 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
 
         switch key {
         case .character(let character):
-            guard let code = character.utf8.first, character.utf8.count == 1, (49...57).contains(code) else {
-                // A punctuation key: finish the composition, then type it.
+            guard let code = character.utf8.first, character.utf8.count == 1, Self.digitCodes.contains(code) else {
                 return commitEverything() + [.insert(character)]
             }
-            if code == 49 {
+            if code == Self.separatorCode {
                 if isComposing {
                     separators.insert(codes.count)
                     refresh()
@@ -224,8 +200,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         }
     }
 
-    // MARK: - Composition
-
     private mutating func refresh() {
         guard let engine, isComposing else {
             analysis = PinyinAnalysis()
@@ -234,15 +208,15 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         }
         var boundaries = separators
         var pinnedLetters: [UInt8] = []
-        // Where the next syllable to choose a reading for starts.
-        var start = 0
+        var nextReadingStart = 0
         for pin in pins {
             pinnedLetters += pin.letters
             if pin.isComplete {
-                start = pinnedLetters.count
-                boundaries.insert(start)
+                nextReadingStart = pinnedLetters.count
+                boundaries.insert(nextReadingStart)
             }
         }
+        let start = nextReadingStart
         analysis = engine.analyze(PinyinInput(codes: codes, boundaries: boundaries, pinnedLetters: pinnedLetters))
 
         let nextSeparator = separators.filter { $0 > start }.min()
@@ -251,8 +225,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             maximumLength: (nextSeparator ?? Int.max) - start,
             startingWith: pins.last.flatMap { $0.isComplete ? nil : $0.letters } ?? [],
             allowsIncomplete: nextSeparator == nil,
-            // One code before a separator at the end is a whole syllable
-            // ("o"), not a character's initial.
+            // One code before a trailing separator is a whole syllable ("o"), not an initial.
             allowsInitials: !(nextSeparator == codes.count && codes.count - start == 1)
         )
     }
@@ -264,7 +237,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         refresh()
     }
 
-    /// Commits a candidate and keeps composing the codes it did not cover.
     private mutating func commit(_ match: PinyinMatch) -> [TextEdit] {
         var covered = min(match.codeCount, codes.count)
         codes.removeFirst(covered)
@@ -285,7 +257,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         return [.insert(match.text)]
     }
 
-    /// Commits the pinyin as letters.
     private mutating func commitLetters() -> [TextEdit] {
         guard isComposing else { return [] }
         let letters = compositionLetters
@@ -293,8 +264,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         return [.insert(letters)]
     }
 
-    /// Commits the best candidates for the whole composition, one after the
-    /// other, for when the user moves on without choosing.
+    /// For when the user moves on without choosing.
     private mutating func commitEverything() -> [TextEdit] {
         var text = ""
         while isComposing {
@@ -309,10 +279,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         return text.isEmpty ? [] : [.insert(text)]
     }
 
-    // MARK: - Changes from outside
-
-    /// Works out the text before the composition from what the host reports
-    /// before the cursor, which may or may not include the marked text.
+    /// The host's report may or may not include the marked text.
     private func textBeforeComposition(in context: String) -> String {
         guard isComposing else { return context }
         let marked = compositionText
@@ -325,14 +292,11 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
 
     private mutating func expect(_ context: String) {
         expectedContexts.append(context)
-        if expectedContexts.count > 8 { expectedContexts.removeFirst() }
+        if expectedContexts.count > Self.maximumExpectedContexts { expectedContexts.removeFirst() }
     }
 
-    /// The host says the text or cursor changed. If that is not the result of
-    /// this method's own edits, the user moved the cursor or the text was
-    /// changed under the keyboard. The host has dealt with the marked text by
-    /// then (text fields commit it as it is), so the composition is dropped
-    /// rather than committed later somewhere it was not typed.
+    /// On an outside change the host has already committed the marked text, so
+    /// the composition is dropped rather than committed later in the wrong place.
     private mutating func contextDidChange(_ context: String) {
         let isExpected = expectedContexts.contains { expected in
             // Some hosts report only the end of the text.
@@ -349,9 +313,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         expectedContexts = [context]
     }
 
-    // MARK: - Layout
-
-    // The pad's grid: a column on each side of three columns of wide keys.
     private static let columns = 60.0
     private static let sideWidth = 9.0
     private static let padWidth = 14.0
@@ -384,7 +345,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         Key(action: action, label: .text(label), style: action == .space ? .character : .modifier)
     }
 
-    /// Four keys down the left column, over the top three rows.
     private static func leftColumn(_ texts: [String]) -> [KeyPlacement] {
         let height = 3 / Double(texts.count)
         return texts.enumerated().map { index, text in
@@ -392,7 +352,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         }
     }
 
-    /// The three by three block of wide keys.
     private static func pad(_ keys: [Key]) -> [KeyPlacement] {
         keys.enumerated().map { index, key in
             KeyPlacement(
@@ -433,8 +392,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             KeyPlacement(returnKey, column: Self.rightColumn, row: 2, width: Self.sideWidth, height: 2),
         ]
 
-        // The bottom row, up to the return key: page switches, the keys the
-        // host asks for, and space with whatever room is left.
         var leading = [Self.labeled(.page(.symbols), "符"), Key(.page(.numbers))]
         if let label = traits.inputModeSwitchLabel {
             leading.append(Self.labeled(.nextInputMode, label))
@@ -457,7 +414,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         var layout = KeyboardLayout(columns: Self.columns, rows: 4, keys: keys)
         let leftColumn = CGRect(x: 0, y: 0, width: Self.sideWidth, height: 3)
         if isComposing {
-            // The readings of the next syllable take the punctuation's place.
             layout.alternativesFrame = leftColumn
         } else {
             layout.keys += Self.leftColumn(["，", "。", "？", "！"])
@@ -505,7 +461,6 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
 }
 
 extension ReturnKeyType {
-    /// The return key's label on a Chinese keyboard.
     public var chineseTitle: String {
         switch self {
         case .default: "换行"

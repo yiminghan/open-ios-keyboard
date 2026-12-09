@@ -1,69 +1,14 @@
 #!/usr/bin/env python3
-"""Builds the pinyin dictionary the keyboard maps into memory.
+"""Builds Packages/KeyboardCore/Sources/KeyboardCore/Resources/pinyin.dict.
 
-    python3 Tools/pinyin/build_dictionary.py
+Usage: python3 Tools/pinyin/build_dictionary.py
 
-reads the word lists under Tools/pinyin/sources, applies
-Tools/pinyin/overrides.txt, and writes
-Packages/KeyboardCore/Sources/KeyboardCore/Resources/pinyin.dict.
-The output depends only on those inputs, so a rebuild without changes gives
-the same bytes. Needs Python 3.8 or later and nothing else.
-
-To merge in another word list, add a function like `read_aosp` that yields
-`Row`s and list it in `SOURCES` with a factor that brings its frequencies onto
-the AOSP scale.
-
-File format (version 2, little-endian; PinyinDictionary.swift reads it).
-Version 2 added the "IN9K" section; nothing else changed.
-
-    header
-        0   4   magic "OKPD"
-        4   2   version
-        6   2   section count
-        8   8   total weight of all entries (float64)
-        16  12 per section: tag (4 ASCII bytes), offset (u32), length (u32)
-
-    section "SYLL": the syllables in alphabetical order, 12 bytes each. A
-    syllable's id is its position.
-        0   6   letters, ASCII, zero padded ("v" stands for ü)
-        6   1   letter count
-        7   1   flags: 1 = has no vowel ("n", "ng", "hng")
-        8   4   weight: summed weight of its single characters (float32)
-
-    section "ENTR": the words. An entry of n characters is n syllable ids
-    (u16 each) followed by its n UTF-16 code units. Entries are found through
-    an index, which also holds n.
-
-    section "IX9K": one 12-byte record per entry, sorted by the entry's key on
-    a 9-key pad (its letters as the digits 2 to 9, syllables run together),
-    then by weight, heaviest first. So the entries for a digit string are one
-    run found by binary search, already ranked, and the entries starting with
-    a digit string are one run too.
-        0   4   offset of the entry in "ENTR"
-        4   4   weight (float32)
-        8   1   syllable count
-        9   1   key length (letters in all syllables)
-        10  1   where the last syllable starts in the key
-        11  1   flags: 1 = has a syllable with no vowel, 2 = rare character
-
-    section "IN9K": for typing by initials ("64" or "n h" for 你好). One
-    12-byte record per entry, sorted by the entry's initials key on a 9-key
-    pad (the digit of the first letter of each syllable), then by weight,
-    heaviest first. So the words with given initials are one run found by
-    binary search, already ranked, and within the entries that share their
-    first initials those with no further syllable come first. Entries with a
-    syllable that has no vowel are left out. Single characters are in it too:
-    the run for one digit is the characters that start with it.
-        0   4   offset of the entry in "ENTR"
-        4   4   weight (float32)
-        8   4   u32: syllable count in bits 0-7, the id of the first syllable
-                in bits 8-19 and of the second in bits 20-31 (0 if there is
-                none), so that two-character words are checked without
-                looking the entry up
-
-    Another key coding (plain letters, for a QWERTY pinyin keyboard) is one
-    more pair of sections with the same records in another order; see
-    `INDEXES`.
+Binary format (v2, little-endian, 4-byte aligned sections; read by PinyinDictionary.swift):
+  Header: "OKPD"(4) version(u16) section_count(u16) total_weight(f64) [tag(4) offset(u32) length(u32)]*
+  SYLL (12B/syllable, sorted ASCII; id = index): letters(6s, 'v'=ü) len(u8) flags(u8: 1=no_vowel) single_char_weight(f32)
+  ENTR: per entry of n chars: n syllable_ids(u16) + n UTF-16LE code units
+  IX9K (12B, sorted by 9-key digits, -weight, word): entr_offset(u32) weight(f32) syll_count(u8) key_len(u8) last_syll_offset(u8) flags(u8: 1=no_vowel, 2=rare)
+  IN9K (12B, excludes no-vowel, sorted by initials digits, -weight, word): entr_offset(u32) weight(f32) packed(u32: count[0:8] | syll0[8:20] | syll1[20:32])
 """
 
 import struct
@@ -77,16 +22,21 @@ OUTPUT = REPO / "Packages/KeyboardCore/Sources/KeyboardCore/Resources/pinyin.dic
 OVERRIDES = ROOT / "overrides.txt"
 
 VERSION = 2
-# Rare and traditional single characters stay reachable but rank below the
-# common ones.
 RARE_WEIGHT_FACTOR = 0.1
-# 嗯 as "n" or "ng" and the like: the list gives each reading the character's
-# whole frequency, which on a 9-key pad would put 嗯 right behind 你 for "64".
+# AOSP gives vowel-less readings (e.g. 嗯 "n"/"ng") the full char frequency.
 NO_VOWEL_WEIGHT_FACTOR = 0.05
 VOWELS = set("aeiouv")
 
 FLAG_NO_VOWEL = 1
 FLAG_RARE = 2
+
+MAX_SYLLABLE_LENGTH = 6
+MAX_UINT8 = 255
+MAX_BMP_CODEPOINT = 0xFFFF
+MAX_INITIALS_SYLLABLE_ID = 0xFFF
+HEADER_FIXED_SIZE = 16
+SECTION_ENTRY_SIZE = 12
+SECTION_ALIGNMENT = 4
 
 
 class Row(NamedTuple):
@@ -96,6 +46,24 @@ class Row(NamedTuple):
     rare: bool
 
 
+class Source(NamedTuple):
+    reader: Callable[[Path], Iterator[Row]]
+    path: Path
+    frequency_scale: float
+
+
+class IndexSpec(NamedTuple):
+    full_tag: str
+    initials_tag: str
+    encode_letter: Callable[[str], str]
+
+
+class EncodedEntry(NamedTuple):
+    row: Row
+    weight: float
+    offset: int
+
+
 def read_aosp(path: Path) -> Iterator[Row]:
     """AOSP PinyinIME rawdict: `word frequency gbk_flag syllable...` in UTF-16."""
     for line in path.read_text(encoding="utf-16").split("\n"):
@@ -103,52 +71,47 @@ def read_aosp(path: Path) -> Iterator[Row]:
         if not fields:
             continue
         word, frequency, flag, syllables = fields[0], float(fields[1]), fields[2], tuple(fields[3:])
-        rare = flag == "1"
-        # The flag marks characters outside GB2312. The few words carrying it
-        # are dropped; the characters are kept as rare.
-        if rare and len(word) > 1:
+        outside_gb2312 = flag == "1"
+        if outside_gb2312 and len(word) > 1:
             continue
-        yield Row(word, syllables, frequency, rare)
+        yield Row(word, syllables, frequency, rare=outside_gb2312)
 
 
-# (reader, path, factor applied to its frequencies)
-SOURCES: List[Tuple[Callable[[Path], Iterator[Row]], Path, float]] = [
-    (read_aosp, ROOT / "sources/aosp-pinyinime/rawdict_utf16_65105_freq.txt", 1.0),
+SOURCES: List[Source] = [
+    Source(read_aosp, ROOT / "sources/aosp-pinyinime/rawdict_utf16_65105_freq.txt", 1.0),
 ]
 
 NINE_KEY = {letter: digit for digit, letters in {
     "2": "abc", "3": "def", "4": "ghi", "5": "jkl", "6": "mno", "7": "pqrs", "8": "tuv", "9": "wxyz",
 }.items() for letter in letters}
 
-# (index tag, initials index tag) -> the code each letter is typed with.
-INDEXES: Dict[Tuple[str, str], Callable[[str], str]] = {
-    ("IX9K", "IN9K"): lambda letter: NINE_KEY[letter],
-    # ("IXAZ", "INAZ"): lambda letter: letter,   # for pinyin on QWERTY
-}
+INDEXES: List[IndexSpec] = [
+    IndexSpec("IX9K", "IN9K", NINE_KEY.__getitem__),
+]
 
 
 def is_valid(row: Row) -> bool:
     return (
         len(row.word) == len(row.syllables)
-        and 0 < len(row.word) <= 255
-        and all(ord(c) <= 0xFFFF for c in row.word)
-        and all(0 < len(s) <= 6 and s.isascii() and s.isalpha() and s.islower() for s in row.syllables)
+        and 0 < len(row.word) <= MAX_UINT8
+        and all(ord(c) <= MAX_BMP_CODEPOINT for c in row.word)
+        and all(0 < len(s) <= MAX_SYLLABLE_LENGTH and s.isascii() and s.isalpha() and s.islower() for s in row.syllables)
         and row.frequency > 0
     )
 
 
 def merged_rows() -> Dict[Tuple[str, Tuple[str, ...]], Row]:
     rows: Dict[Tuple[str, Tuple[str, ...]], Row] = {}
-    for reader, path, factor in SOURCES:
-        for row in reader(path):
-            row = row._replace(frequency=row.frequency * factor)
+    for source in SOURCES:
+        for row in source.reader(source.path):
+            row = row._replace(frequency=row.frequency * source.frequency_scale)
             if not is_valid(row):
-                sys.exit(f"{path.name}: unusable row {row}")
+                sys.exit(f"{source.path.name}: unusable row {row}")
             key = (row.word, row.syllables)
             known = rows.get(key)
             if known is None or row.frequency > known.frequency:
-                # Common in any source wins over rare in another.
-                rows[key] = row._replace(rare=row.rare and (known is None or known.rare))
+                rare_in_all_sources = row.rare and (known is None or known.rare)
+                rows[key] = row._replace(rare=rare_in_all_sources)
 
     for number, line in enumerate(OVERRIDES.read_text(encoding="utf-8").split("\n"), start=1):
         fields = line.split("#")[0].split()
@@ -173,13 +136,28 @@ def float32(value: float) -> float:
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
+def pack_initials_meta(syllable_ids: List[int]) -> int:
+    second_id = syllable_ids[1] if len(syllable_ids) > 1 else 0
+    return len(syllable_ids) | (syllable_ids[0] << 8) | (second_id << 20)
+
+
+def full_index_sort_key(encode_letter: Callable[[str], str], entry: EncodedEntry) -> Tuple[str, float, str]:
+    digits = "".join(encode_letter(c) for s in entry.row.syllables for c in s)
+    return (digits, -entry.weight, entry.row.word)
+
+
+def initials_index_sort_key(encode_letter: Callable[[str], str], entry: EncodedEntry) -> Tuple[str, float, str]:
+    initials = "".join(encode_letter(s[0]) for s in entry.row.syllables)
+    return (initials, -entry.weight, entry.row.word)
+
+
 def build() -> bytes:
     rows = merged_rows()
     syllables = sorted({s for row in rows.values() for s in row.syllables})
     syllable_id = {s: i for i, s in enumerate(syllables)}
     no_vowel = {s for s in syllables if not VOWELS & set(s)}
 
-    entries = []  # (row, weight, offset)
+    entries: List[EncodedEntry] = []
     blob = bytearray()
     syllable_weight = dict.fromkeys(syllables, 0.0)
     for key in sorted(rows):
@@ -192,10 +170,10 @@ def build() -> bytes:
         weight = float32(weight)
         if len(row.word) == 1:
             syllable_weight[row.syllables[0]] += weight
-        entries.append((row, weight, len(blob)))
+        entries.append(EncodedEntry(row, weight, len(blob)))
         blob += struct.pack(f"<{len(row.syllables)}H", *(syllable_id[s] for s in row.syllables))
         blob += row.word.encode("utf-16-le")
-    total_weight = sum(weight for _, weight, _ in entries)
+    total_weight = sum(entry.weight for entry in entries)
 
     sections: List[Tuple[str, bytes]] = []
     sections.append(("SYLL", b"".join(
@@ -203,47 +181,49 @@ def build() -> bytes:
         for s in syllables
     )))
     sections.append(("ENTR", bytes(blob)))
-    if len(syllables) > 0xFFF:
+    if len(syllables) > MAX_INITIALS_SYLLABLE_ID:
         sys.exit("too many syllables for the initials index")
-    for (tag, initials_tag), code in INDEXES.items():
-        def sort_key(entry):
-            row, weight, _ = entry
-            return ("".join(code(c) for s in row.syllables for c in s), -weight, row.word)
+    for spec in INDEXES:
         records = bytearray()
-        for row, weight, offset in sorted(entries, key=sort_key):
-            key_length = sum(len(s) for s in row.syllables)
-            if key_length > 255:
-                sys.exit(f"key too long: {row}")
-            flags = (FLAG_NO_VOWEL if no_vowel & set(row.syllables) else 0) | (FLAG_RARE if row.rare else 0)
-            records += struct.pack(
-                "<IfBBBB", offset, weight, len(row.syllables), key_length, key_length - len(row.syllables[-1]), flags
+        for entry in sorted(entries, key=lambda e: full_index_sort_key(spec.encode_letter, e)):
+            key_length = sum(len(s) for s in entry.row.syllables)
+            if key_length > MAX_UINT8:
+                sys.exit(f"key too long: {entry.row}")
+            flags = (
+                (FLAG_NO_VOWEL if no_vowel & set(entry.row.syllables) else 0)
+                | (FLAG_RARE if entry.row.rare else 0)
             )
-        sections.append((tag, bytes(records)))
+            records += struct.pack(
+                "<IfBBBB",
+                entry.offset,
+                entry.weight,
+                len(entry.row.syllables),
+                key_length,
+                key_length - len(entry.row.syllables[-1]),
+                flags,
+            )
+        sections.append((spec.full_tag, bytes(records)))
 
-        def initials_key(entry):
-            row, weight, _ = entry
-            return ("".join(code(s[0]) for s in row.syllables), -weight, row.word)
         records = bytearray()
-        for row, weight, offset in sorted(entries, key=initials_key):
-            if no_vowel & set(row.syllables):
+        for entry in sorted(entries, key=lambda e: initials_index_sort_key(spec.encode_letter, e)):
+            if no_vowel & set(entry.row.syllables):
                 continue
-            ids = [syllable_id[s] for s in row.syllables]
-            second = ids[1] if len(ids) > 1 else 0
-            records += struct.pack("<IfI", offset, weight, len(ids) | ids[0] << 8 | second << 20)
-        sections.append((initials_tag, bytes(records)))
+            ids = [syllable_id[s] for s in entry.row.syllables]
+            records += struct.pack("<IfI", entry.offset, entry.weight, pack_initials_meta(ids))
+        sections.append((spec.initials_tag, bytes(records)))
 
-    header_size = 16 + 12 * len(sections)
+    header_size = HEADER_FIXED_SIZE + SECTION_ENTRY_SIZE * len(sections)
     table = bytearray()
     body = bytearray()
     for tag, data in sections:
-        while (header_size + len(body)) % 4:
+        while (header_size + len(body)) % SECTION_ALIGNMENT:
             body += b"\0"
         table += struct.pack("<4sII", tag.encode("ascii"), header_size + len(body), len(data))
         body += data
     header = b"OKPD" + struct.pack("<HHd", VERSION, len(sections), total_weight)
 
-    print(f"{len(entries)} entries ({sum(1 for r, _, _ in entries if len(r.word) == 1)} single characters, "
-          f"{sum(1 for r, _, _ in entries if r.rare)} rare), {len(syllables)} syllables")
+    print(f"{len(entries)} entries ({sum(1 for e in entries if len(e.row.word) == 1)} single characters, "
+          f"{sum(1 for e in entries if e.row.rare)} rare), {len(syllables)} syllables")
     return bytes(header + table + body)
 
 

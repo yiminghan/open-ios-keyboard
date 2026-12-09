@@ -1,21 +1,11 @@
 import UIKit
 
-/// The bar above the keys. It offers words for the one being typed, or
-/// failing that a single prompt, and shows a placeholder while there is
-/// neither.
-///
-/// While a correction is waiting for the word to be finished, the bar shows
-/// the word as typed in quotes, then the correction, marked out, then one more
-/// suggestion. Tapping the quoted word keeps it as it is.
 final class SuggestionBar: UIView {
-    /// A replacement that will be made for the word being typed when it is
-    /// finished.
     struct Autocorrection: Equatable {
         var typed: String
         var replacement: String
     }
 
-    /// Best first. As many are shown as there is room for.
     var suggestions: [String] = [] {
         didSet {
             guard suggestions != oldValue else { return }
@@ -30,7 +20,6 @@ final class SuggestionBar: UIView {
         }
     }
 
-    /// An action offered while there are no suggestions, such as adding a word.
     var prompt: String? {
         didSet {
             guard prompt != oldValue else { return }
@@ -38,20 +27,15 @@ final class SuggestionBar: UIView {
         }
     }
 
-    /// Shown while there are no suggestions and no prompt.
     var placeholder: String? {
         didSet { update() }
     }
 
     var onSelect: ((String) -> Void)?
-    /// Called when the word as typed is tapped, to keep it from being
-    /// corrected.
     var onKeepTypedWord: (() -> Void)?
     var onPromptTap: (() -> Void)?
 
-    /// What one of the bar's buttons offers.
     private enum Slot {
-        /// The word as typed, which is shown in quotes.
         case typedWord(String)
         case suggestion(String, isAutocorrection: Bool)
     }
@@ -60,15 +44,13 @@ final class SuggestionBar: UIView {
 
     private var slots: [Slot] = []
     private let buttons = (0..<SuggestionBar.slotCount).map { _ in SuggestionButton() }
-    /// One between each pair of neighboring buttons.
     private let dividers = (1..<SuggestionBar.slotCount).map { _ in UIView() }
     private let promptButton = SuggestionButton()
     private let placeholderLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        // Like the gaps between keys, a fully transparent bar would get no touches.
-        backgroundColor = UIColor(white: 1, alpha: 0.001)
+        backgroundColor = .hitTestClear
 
         placeholderLabel.textAlignment = .center
         placeholderLabel.font = .systemFont(ofSize: 13, weight: .medium)
@@ -112,7 +94,6 @@ final class SuggestionBar: UIView {
 
     private func update() {
         if let autocorrection {
-            // The suggestions lead with the correction, which has its own slot.
             let others = suggestions.filter { $0 != autocorrection.replacement && $0 != autocorrection.typed }
             slots = [.typedWord(autocorrection.typed), .suggestion(autocorrection.replacement, isAutocorrection: true)]
                 + others.prefix(Self.slotCount - 2).map { .suggestion($0, isAutocorrection: false) }
@@ -154,8 +135,6 @@ final class SuggestionBar: UIView {
 }
 
 private final class SuggestionButton: UIButton {
-    /// Marks the button out from its neighbors, with a filled background and
-    /// heavier text.
     var isEmphasized = false {
         didSet {
             guard isEmphasized != oldValue else { return }

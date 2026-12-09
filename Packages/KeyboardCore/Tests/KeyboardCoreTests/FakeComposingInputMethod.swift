@@ -1,11 +1,5 @@
 @testable import KeyboardCore
 
-/// A toy pinyin method, standing in for a real composing input method. Letter
-/// keys build up a buffer shown as marked text; the candidates are the words
-/// whose reading the buffer starts with, longest first. Picking one commits it
-/// and keeps composing whatever it did not cover. Space picks the first
-/// candidate, return commits the raw buffer, and backspace edits the buffer
-/// before it touches the host's text.
 struct FakeComposingInputMethod: InputMethod {
     static let dictionary: [(reading: String, word: String)] = [
         ("nihao", "你好"), ("ni", "你"), ("ni", "尼"), ("hao", "好"), ("hao", "号"),
@@ -19,6 +13,10 @@ struct FakeComposingInputMethod: InputMethod {
         Self.dictionary.filter { buffer.hasPrefix($0.reading) }
     }
 
+    private var simulatedReadingAlternatives: [Candidate] {
+        buffer.isEmpty ? [] : [Candidate(id: 0, text: String(buffer.prefix(2)))]
+    }
+
     var state: InputMethodState {
         let rows = [
             LatinLayout.characters("nihao"),
@@ -28,8 +26,7 @@ struct FakeComposingInputMethod: InputMethod {
             layout: KeyboardLayout(rows: rows),
             composition: buffer.isEmpty ? nil : Composition(text: buffer, presentation: presentation),
             candidates: matches.enumerated().map { Candidate(id: $0.offset, text: $0.element.word) },
-            // What a 9-key method would offer as readings of its digits.
-            alternatives: buffer.isEmpty ? [] : [Candidate(id: 0, text: String(buffer.prefix(2)))],
+            alternatives: simulatedReadingAlternatives,
             reservesCandidateBar: true
         )
     }
@@ -69,7 +66,6 @@ struct FakeComposingInputMethod: InputMethod {
     }
 }
 
-/// A language with one keyboard type, backed by the fake method.
 struct FakeChinese: Language {
     let id = "zh-Hans"
     let name = "简体中文"
@@ -79,13 +75,10 @@ struct FakeChinese: Language {
     }
 }
 
-/// Stands in for the host app's text field: applies edits the way
-/// `UITextDocumentProxy` does.
 struct FakeHost {
     var text = ""
     var markedText = ""
 
-    /// What the user sees before the cursor.
     var displayed: String { text + markedText }
 
     mutating func apply(_ edits: [TextEdit]) {

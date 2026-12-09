@@ -1,11 +1,7 @@
 import KeyboardCore
 
-/// Times the word lookups the keyboard makes on every key press.
-///
-///     swift run -c release LookupBenchmark
-///
-/// The times are for the machine it runs on. A phone is slower than a Mac, so
-/// read them for how the cases compare and for changes between runs.
+/// `swift run -c release LookupBenchmark`. Absolute times are host-specific (a phone is slower than a Mac);
+/// compare cases and runs.
 @main
 enum LookupBenchmark {
     static func main() {
@@ -21,10 +17,7 @@ enum LookupBenchmark {
 
         print(row("", "cases", "median", "95th", "slowest", ""))
 
-        // What the keyboard does after each key press: look for suggestions
-        // and a correction, weigh the letters that could come next, then
-        // check whether the last word can be added or removed.
-        func everything(_ autocomplete: Autocomplete, _ context: String) -> Int {
+        func allKeyPressLookups(_ autocomplete: Autocomplete, _ context: String) -> Int {
             let lookup = autocomplete.lookup(for: context)
             return lookup.suggestions.count + (lookup.autocorrection == nil ? 0 : 1)
                 + autocomplete.nextCharacterWeights(for: context).count
@@ -35,18 +28,15 @@ enum LookupBenchmark {
             report("correction", keyPresses) { english.autocorrection(for: $0) == nil ? 0 : 1 }
             report("next letter weights", keyPresses) { english.nextCharacterWeights(for: $0).count }
             report("add or remove check", keyPresses) { english.userWordAction(for: $0) == nil ? 0 : 1 }
-            report("all of them", keyPresses) { everything(english, $0) }
+            report("all of them", keyPresses) { allKeyPressLookups(english, $0) }
         }
 
         print("\nTyping a passage, for each key press")
         reportEach(passage.indices.map { String(passage[...$0]) })
 
-        // A word that is not known and starts nothing known is the most work,
-        // since every word a mistake or two away from it is looked up.
         print("\nTyping the passage with mistakes in it, for each key press")
         reportEach(mistypedPassage.indices.map { String(mistypedPassage[...$0]) })
 
-        // Short prefixes match the most words, so they are the slowest lookups.
         let letters = "abcdefghijklmnopqrstuvwxyz".map(String.init)
         let letterPairs = letters.flatMap { first in letters.map { first + $0 } }
         print("\nSuggestions for every short prefix")
@@ -56,18 +46,15 @@ enum LookupBenchmark {
         report("one letter", letters) { english.nextCharacterWeights(for: $0).count }
         report("two letters", letterPairs) { english.nextCharacterWeights(for: $0).count }
 
-        // Words of each length that are a mistake or two away from a known
-        // one, and made-up ones that are near nothing.
         print("\nCorrection of a whole word")
         report("mistyped", mistypedWords) { english.autocorrection(for: $0) == nil ? 0 : 1 }
         report("made up", madeUpWords(100)) { english.autocorrection(for: $0) == nil ? 0 : 1 }
 
-        // The user's own words are checked one by one on each lookup.
         print("\nEverything for one letter, with the user's own words")
         for count in [10, 100, 1_000] {
             var withUserWords = english
             withUserWords.userWords = madeUpWords(count)
-            report("\(count) words", letters) { everything(withUserWords, $0) }
+            report("\(count) words", letters) { allKeyPressLookups(withUserWords, $0) }
         }
         print("\nCorrection of a mistyped word, with the user's own words")
         for count in [10, 100, 1_000] {
@@ -77,7 +64,6 @@ enum LookupBenchmark {
         }
     }
 
-    /// Everyday text with capitals, contractions and punctuation in it.
     static let passage = """
         Hey, are you still coming over tomorrow? I'm thinking we could get dinner at that new \
         place near the station, then maybe watch something. Let me know what time works for you. \
@@ -86,8 +72,6 @@ enum LookupBenchmark {
         order something. Thanks again for helping with the move last weekend!
         """
 
-    /// The same text typed carelessly: letters swapped, missed, doubled and
-    /// hit on the key next door, and apostrophes left out.
     static let mistypedPassage = """
         Hey, are yuo stil comign over tomorow? Im thinkign we coudl get diner at thay new \
         plsce near teh statoin, then mabye wathc somethign. Let me knwo waht time worls for you. \
@@ -103,21 +87,19 @@ enum LookupBenchmark {
         "internationalizatoin",
     ]
 
-    /// Times `lookup` for each context and prints one row about them.
     static func report(_ label: String, _ contexts: [String], _ lookup: (String) -> Int) {
         let clock = ContinuousClock()
         var found = 0
         var times: [(context: String, time: Duration)] = contexts.map { context in
-            // A single call is too short to time well, and any round can be
-            // interrupted, so time rounds of calls and keep the fastest.
-            let fastestRound = (0..<5).map { _ in
+            // One call is too short to time, and any round can be interrupted: keep the fastest round.
+            let fastestRound = (0..<rounds).map { _ in
                 clock.measure {
                     for _ in 0..<callsPerRound { found &+= lookup(context) }
                 }
             }.min()!
             return (context, fastestRound / callsPerRound)
         }
-        // Using the results keeps the calls from being optimised away.
+        // Consuming the results keeps the calls from being optimized away.
         precondition(found >= 0)
 
         times.sort { $0.time < $1.time }
@@ -133,12 +115,13 @@ enum LookupBenchmark {
         ))
     }
 
+    static let rounds = 5
     static let callsPerRound = 20
+    static let deterministicSeed: UInt64 = 42
 
-    /// The same made-up words on every run, so that runs can be compared.
     static func madeUpWords(_ count: Int) -> [String] {
         let letters = Array("abcdefghijklmnopqrstuvwxyz")
-        var state: UInt64 = 42
+        var state = deterministicSeed
         func next(below limit: Int) -> Int {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int((state >> 33) % UInt64(limit))
@@ -158,7 +141,6 @@ enum LookupBenchmark {
         case .microseconds: (seconds * 1e6, "µs")
         case .milliseconds: (seconds * 1e3, "ms")
         }
-        // One decimal place, without needing Foundation to format it.
         let tenths = Int((value * 10).rounded())
         return "\(tenths / 10).\(tenths % 10) \(name)"
     }

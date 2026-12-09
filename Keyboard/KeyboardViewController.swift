@@ -1,27 +1,22 @@
 import KeyboardCore
 import UIKit
 
-/// The extension's entry point. It connects the parts: `KeyboardSession` runs
-/// the active language's input method and says what to draw, `Autocomplete`
-/// gives English its word suggestions and corrections, `KeyboardView`,
-/// `SuggestionBar` and `CandidateBarView` draw them and report presses, and
-/// `textDocumentProxy` is the host app's text.
 final class KeyboardViewController: UIInputViewController {
     private static let userWordsKey = "userWords"
-    /// The language `Autocomplete.english` is for.
     private static let englishID = English().id
+    #if DEBUG
+    private static let debugBuildMarker = "open ios keyboard"
+    #endif
+    // Extension-local defaults remain writable without Allow Full Access.
+    private static let localDefaults = UserDefaults.standard
 
-    /// Settings shared with the host app through the App Group.
     private let sharedDefaults = KeyboardSettings.sharedDefaults()
     private var settings = KeyboardSettings()
-    // The input modes are kept in the extension's own defaults, which it can
-    // write to without full access.
-    private let session = KeyboardSession(preferences: UserDefaultsInputModePreferences())
-    /// Nil until the word list has loaded.
+    private let session = KeyboardSession(
+        preferences: UserDefaultsInputModePreferences(defaults: KeyboardViewController.localDefaults)
+    )
     private var autocomplete: Autocomplete?
     private let keyboardView = KeyboardView()
-    /// The bar above the keys shows words for the one being typed, unless the
-    /// input method is composing, when the candidate bar takes its place.
     private let suggestionBar = SuggestionBar()
     private let candidateBar = CandidateBarView()
     private var barHeightConstraint: NSLayoutConstraint?
@@ -61,8 +56,7 @@ final class KeyboardViewController: UIInputViewController {
             self?.performUserWordAction()
         }
         #if DEBUG
-        // Marks a development build, so it can be told from an installed release.
-        suggestionBar.placeholder = "open ios keyboard"
+        suggestionBar.placeholder = Self.debugBuildMarker
         #endif
 
         settings = KeyboardSettings.load(from: sharedDefaults)
@@ -75,11 +69,9 @@ final class KeyboardViewController: UIInputViewController {
         view.addSubview(suggestionBar)
         view.addSubview(candidateBar)
         view.addSubview(keyboardView)
-        // Zero while the input method has nothing to show in the bar.
         let barHeightConstraint = suggestionBar.heightAnchor.constraint(equalToConstant: 0)
         let keysHeightConstraint = keyboardView.heightAnchor.constraint(equalToConstant: 0)
-        // Just below required, so they yield while the system is still sizing
-        // the keyboard instead of logging a constraint conflict.
+        // Below .required to avoid conflicts while iOS sizes the keyboard.
         barHeightConstraint.priority = .required - 1
         keysHeightConstraint.priority = .required - 1
         self.barHeightConstraint = barHeightConstraint
@@ -131,19 +123,16 @@ final class KeyboardViewController: UIInputViewController {
         syncWithHost()
     }
 
-    // MARK: -
-
-    /// Compact height means an iPhone in landscape.
-    private var isCompact: Bool {
+    private var isCompactHeight: Bool {
         traitCollection.verticalSizeClass == .compact
     }
 
     private var barHeight: CGFloat {
-        isCompact ? 36 : 44
+        isCompactHeight ? 36 : 44
     }
 
     private var rowHeight: CGFloat {
-        isCompact ? 40 : 54
+        isCompactHeight ? 40 : 54
     }
 
     private var contextBefore: String {
@@ -158,14 +147,10 @@ final class KeyboardViewController: UIInputViewController {
         apply(session.press(key, contextBefore: contextBefore, at: now))
     }
 
-    /// Reading the word list takes long enough to hold up the keyboard
-    /// appearing, so it happens off the main thread. Until it is done English
-    /// has nothing to suggest.
     private func loadAutocomplete() {
         Task { [weak self] in
             var autocomplete = await Task.detached(priority: .userInitiated) { Autocomplete.english }.value
-            // The extension's own defaults, which it can write to without full access.
-            autocomplete.userWords = UserDefaults.standard.stringArray(forKey: Self.userWordsKey) ?? []
+            autocomplete.userWords = Self.localDefaults.stringArray(forKey: Self.userWordsKey) ?? []
             guard let self else { return }
             autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
             setAutocomplete(autocomplete)
@@ -197,15 +182,13 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    /// Adds or removes the user's own word, as the suggestion bar's prompt
-    /// offers.
     private func performUserWordAction() {
         guard var autocomplete, let action = session.state.wordSuggestions?.userWordAction else { return }
         switch action {
         case .add(let word): autocomplete.addUserWord(word)
         case .remove(let word): autocomplete.removeUserWord(word)
         }
-        UserDefaults.standard.set(autocomplete.userWords, forKey: Self.userWordsKey)
+        Self.localDefaults.set(autocomplete.userWords, forKey: Self.userWordsKey)
         setAutocomplete(autocomplete)
         render()
     }
@@ -222,19 +205,14 @@ final class KeyboardViewController: UIInputViewController {
                     textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
                     textDocumentProxy.unmarkText()
                 } else {
-                    // The range puts the cursor at the end of the marked text.
-                    textDocumentProxy.setMarkedText(
-                        text,
-                        selectedRange: NSRange(location: text.utf16.count, length: 0)
-                    )
+                    let cursorAtEnd = NSRange(location: text.utf16.count, length: 0)
+                    textDocumentProxy.setMarkedText(text, selectedRange: cursorAtEnd)
                 }
             }
         }
         render()
     }
 
-    /// Picks up the shared settings and the text around the cursor. The host
-    /// text field's traits are picked up on every `render`.
     private func syncWithHost() {
         settings = KeyboardSettings.load(from: sharedDefaults)
         if var autocomplete, autocomplete.autoCapitalizesWords != settings.allowsWordAutoCapitalization {
@@ -252,8 +230,6 @@ final class KeyboardViewController: UIInputViewController {
         case .allCharacters: .allCharacters
         default: .sentences
         }
-        // A field that turns autocorrection off, or asks for a URL or email
-        // address, does not want words suggested, corrected, or letters favored.
         let allowsAutocorrection = textDocumentProxy.autocorrectionType != .no
             && textDocumentProxy.keyboardType != .URL
             && textDocumentProxy.keyboardType != .emailAddress
@@ -270,7 +246,7 @@ final class KeyboardViewController: UIInputViewController {
         let state = session.state
         keyboardView.layout = state.layout
         keyboardView.alternatives = state.alternatives
-        keyboardView.characterWeights = state.characterWeights
+        keyboardView.hitTestCharacterWeights = state.characterWeights
 
         let composingText = state.composition?.presentation == .bar ? state.composition?.text : nil
         let showsCandidates = composingText != nil || !state.candidates.isEmpty

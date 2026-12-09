@@ -110,8 +110,6 @@ func userWordAction(context: String, expected: Autocomplete.UserWordAction?) {
     #expect(!Autocomplete.english.contains("blorp"))
 }
 
-// MARK: - Corrections
-
 @Test func suggestsCorrectionFirst() {
     #expect(autocomplete.suggestions(for: "teh") == ["the", "they"])
     #expect(autocomplete.suggestions(for: "Teh").first == "The")
@@ -121,12 +119,13 @@ func userWordAction(context: String, expected: Autocomplete.UserWordAction?) {
     #expect(Autocomplete.english.suggestions(for: "teh").first == "the")
 }
 
-@Test func fillsSpareRoomWithCorrections() {
-    // The likeliest correction brings its most common completion with it.
+@Test func fillsSpareRoomWithCorrectionAndCompletion() {
     #expect(Autocomplete.english.suggestions(for: "thay").prefix(2) == ["that", "that's"])
-    // Words that complete what is typed still come before words that correct it.
-    #expect(Autocomplete.english.suggestions(for: "tomor").first == "tomorrow")
     #expect(Autocomplete.english.suggestions(for: "blorp").isEmpty)
+}
+
+@Test func completionsRankBeforeCorrections() {
+    #expect(Autocomplete.english.suggestions(for: "tomor").first == "tomorrow")
 }
 
 @Test func correctsNothingOutsideAWord() {
@@ -143,45 +142,58 @@ func addsMissingApostrophe(typed: String, expected: String) {
     #expect(Autocomplete.english.autocorrection(for: typed) == expected)
 }
 
-/// A word that is in the list, but is far more often typed as the contraction
-/// it spells without its apostrophe.
 @Test(arguments: [("cant", "can't"), ("wont", "won't")])
-func prefersFarMoreCommonContraction(typed: String, expected: String) {
+func prefersFarMoreCommonContractionOverListedWord(typed: String, expected: String) {
     #expect(Autocomplete.english.contains(typed))
     #expect(Autocomplete.english.autocorrection(for: typed) == expected)
 }
 
-@Test(arguments: [
-    // Two letters the wrong way round.
+private let transposedLetters: [(String, String)] = [
     ("teh", "the"), ("waht", "what"), ("taht", "that"), ("recieve", "receive"), ("becuase", "because"),
     ("thakns", "thanks"),
-    // A wrong letter, likelier the nearer its key is to the right one.
+]
+
+private let nearbyWrongLetters: [(String, String)] = [
     ("thays", "that's"), ("thay", "that"), ("yhe", "the"), ("abd", "and"), ("definately", "definitely"),
-    // A missing letter.
+]
+
+private let missingLetters: [(String, String)] = [
     ("helo", "hello"), ("tomorow", "tomorrow"), ("tht", "that"), ("thnks", "thanks"),
-    // A letter too many.
+]
+
+private let extraLetters: [(String, String)] = [
     ("helllo", "hello"), ("untill", "until"),
-    // Two mistakes.
+]
+
+private let twoMistakes: [(String, String)] = [
     ("thsys", "that's"), ("gppd", "good"), ("thayss", "that's"),
-])
+]
+
+@Test(arguments: transposedLetters + nearbyWrongLetters + missingLetters + extraLetters + twoMistakes)
 func correctsMistyping(typed: String, expected: String) {
     #expect(Autocomplete.english.autocorrection(for: typed) == expected)
     #expect(Autocomplete.english.autocorrection(for: "I said " + typed) == expected)
 }
 
-@Test(arguments: [
-    // Words in the list, some of which spell a contraction without its apostrophe.
+private let listedWordsIncludingContractionHomographs = [
     "the", "that", "its", "were", "well", "ill", "id", "lets", "hell", "may", "May", "I", "don't",
-    // Not near enough to any word, so that it can be added as the user's own.
+]
+
+private let distantUnknownTokens = [
     "blorp", "thx", "idk", "qwerty",
-    // Legitimate words outside the 50k list, casual slang, and lowercase tokens
-    // that should not silently turn into acronyms, proper nouns or unrelated words.
+]
+
+private let unlistedLegitimateWordsAndSlang = [
     "https", "das", "brrr", "aaaaa", "soooo", "heh", "ofc", "yall",
     "refactor", "frontend", "backend", "venmo", "learnt", "dreamt",
     "hedgehogs", "defused", "wags", "definatly", "jayden", "prolly",
-    // Likelier the start of a word than a mistake.
+]
+
+private let likelyWordPrefixes = [
     "th", "mon", "tomor", "hel", "becaus",
-])
+]
+
+@Test(arguments: listedWordsIncludingContractionHomographs + distantUnknownTokens + unlistedLegitimateWordsAndSlang + likelyWordPrefixes)
 func leavesWordAsTyped(typed: String) {
     #expect(Autocomplete.english.autocorrection(for: typed) == nil)
     #expect(Autocomplete.english.autocorrection(for: "I said " + typed) == nil)
@@ -193,7 +205,9 @@ func leavesWordAsTyped(typed: String) {
     #expect(Autocomplete.english.autocorrection(for: "user_naem") == nil)
     #expect(Autocomplete.english.autocorrection(for: "i.e") == nil)
     #expect(Autocomplete.english.autocorrection(for: "https://thays") == nil)
-    // Opening quotes and brackets still introduce a standalone word.
+}
+
+@Test func correctsStandaloneWordAfterOpeningQuoteOrBracket() {
     #expect(Autocomplete.english.autocorrection(for: "\"thays") == "that's")
     #expect(Autocomplete.english.autocorrection(for: "(teh") == "the")
     #expect(Autocomplete.english.autocorrection(for: "\"Teh") == "The")
@@ -215,8 +229,7 @@ func leavesWordAsTyped(typed: String) {
     #expect(Autocomplete.english.autocorrection(for: elongated) == nil)
 }
 
-@Test func correctsRareStartOfWord() {
-    // "teh" starts "Tehran", but is far likelier to be "the".
+@Test func correctsCommonTypoOverRareWordPrefix() {
     #expect(Autocomplete.english.contains("Tehran"))
     #expect(Autocomplete.english.autocorrection(for: "teh") == "the")
 }
@@ -232,13 +245,15 @@ func leavesWordAsTyped(typed: String) {
     #expect(autocomplete.autocorrection(for: "i") == "I")
     #expect(autocomplete.autocorrection(for: "i'm") == "I'm")
     #expect(autocomplete.autocorrection(for: "monday") == "Monday")
-    // "may" is listed both ways, so either is right.
-    #expect(autocomplete.autocorrection(for: "may") == nil)
-    #expect(autocomplete.autocorrection(for: "May") == nil)
     #expect(autocomplete.autocorrection(for: "MONDAY") == nil)
     #expect(Autocomplete.english.autocorrection(for: "i") == "I")
     #expect(Autocomplete.english.autocorrection(for: "iphone") == "iPhone")
     #expect(Autocomplete.english.autocorrection(for: "Iphone") == "iPhone")
+}
+
+@Test func leavesWordListedInBothCasesAsTyped() {
+    #expect(autocomplete.autocorrection(for: "may") == nil)
+    #expect(autocomplete.autocorrection(for: "May") == nil)
 }
 
 @Test func skipsWordAutoCapitalizationWhenDisabled() {
@@ -280,11 +295,12 @@ func leavesWordAsTyped(typed: String) {
     }
 }
 
-@Test func leavesDoubtfulCapitalsAsTyped() {
-    // Listed all in capitals, but as often typed without them.
+@Test func leavesAllCapsAbbreviationAsTypedWhenLowercase() {
     #expect(Autocomplete.english.contains("OK"))
     #expect(Autocomplete.english.autocorrection(for: "ok") == nil)
-    // Listed as "Np", the symbol of an element, which is too rare for two letters.
+}
+
+@Test func leavesRareTwoLetterSymbolAsTypedWhenLowercase() {
     #expect(Autocomplete.english.contains("Np"))
     #expect(Autocomplete.english.autocorrection(for: "np") == nil)
 }
@@ -299,13 +315,14 @@ func leavesWordAsTyped(typed: String) {
     #expect(!curlyList.suggestions(for: "don't").contains("don’t"))
 }
 
-@Test func leavesNameAsTyped() {
-    // A capital the keyboard would not have put there marks a name.
+@Test func leavesMidSentenceCapitalizedNameAsTyped() {
     #expect(Autocomplete.english.autocorrection(for: "I met Bave") == nil)
     #expect(Autocomplete.english.suggestions(for: "I met Bave").contains("Have"))
     #expect(Autocomplete.english.autocorrection(for: "I met bave") == "have")
     #expect(Autocomplete.english.autocorrection(for: "I met. Bave") == "Have")
-    // A missing apostrophe is not a matter of likelihood.
+}
+
+@Test func restoresMissingApostropheEvenWhenMidSentenceCapitalized() {
     #expect(Autocomplete.english.autocorrection(for: "I think Im") == "I'm")
 }
 
@@ -324,7 +341,10 @@ func leavesWordAsTyped(typed: String) {
     let autocomplete = Autocomplete(words: ["the"], userWords: ["Yiming"])
     #expect(autocomplete.autocorrection(for: "yimng") == "Yiming")
     #expect(autocomplete.autocorrection(for: "Yimign") == "Yiming")
-    // It may be the start of the user's word.
+}
+
+@Test func leavesPrefixOfUserWordAsTyped() {
+    let autocomplete = Autocomplete(words: ["the"], userWords: ["Yiming"])
     #expect(autocomplete.autocorrection(for: "yim") == nil)
 }
 
@@ -336,29 +356,31 @@ func leavesWordAsTyped(typed: String) {
     #expect(autocomplete.nextCharacterWeights(for: "yal")["l"] != nil)
 }
 
-// MARK: - Next letter
+private let expectedUserWordRank = 50
 
-/// Expects each letter's weight to be its share of the total of `shares`.
-private func expectWeights(
+private func rankWeight(_ rank: Int) -> Double {
+    1 / Double(rank + 10)
+}
+
+private func expectNormalizedWeights(
     after context: String,
     in autocomplete: Autocomplete,
-    shares: [Character: Double],
+    relativeShares: [Character: Double],
     sourceLocation: SourceLocation = #_sourceLocation
 ) {
     let weights = autocomplete.nextCharacterWeights(for: context)
-    let total = shares.values.reduce(0, +)
-    #expect(weights.keys.sorted() == shares.keys.sorted(), sourceLocation: sourceLocation)
-    for (letter, share) in shares {
+    let total = relativeShares.values.reduce(0, +)
+    #expect(weights.keys.sorted() == relativeShares.keys.sorted(), sourceLocation: sourceLocation)
+    for (letter, share) in relativeShares {
         #expect(abs((weights[letter] ?? 0) - share / total) < 1e-9, sourceLocation: sourceLocation)
     }
 }
 
 @Test func weighsNextLetterByHowCommonItsWordsAre() {
-    // A word counts for one over ten more than its place in the list.
     let autocomplete = Autocomplete(words: ["tab", "tax", "Taxi", "to"])
-    expectWeights(after: "ta", in: autocomplete, shares: ["b": 1 / 10, "x": 1 / 11 + 1 / 12])
-    expectWeights(after: "see TA", in: autocomplete, shares: ["b": 1 / 10, "x": 1 / 11 + 1 / 12])
-    expectWeights(after: "tax", in: autocomplete, shares: ["i": 1])
+    expectNormalizedWeights(after: "ta", in: autocomplete, relativeShares: ["b": rankWeight(0), "x": rankWeight(1) + rankWeight(2)])
+    expectNormalizedWeights(after: "see TA", in: autocomplete, relativeShares: ["b": rankWeight(0), "x": rankWeight(1) + rankWeight(2)])
+    expectNormalizedWeights(after: "tax", in: autocomplete, relativeShares: ["i": 1])
 }
 
 @Test func noNextLetterOutsideAWord() {
@@ -368,27 +390,33 @@ private func expectWeights(
     #expect(autocomplete.nextCharacterWeights(for: "Monday").isEmpty)
 }
 
+@Test func nextLetterCountsContractionOnceBeforeApostrophe() {
+    let autocomplete = Autocomplete(words: ["don't", "done", "I'll", "in"])
+    expectNormalizedWeights(after: "do", in: autocomplete, relativeShares: ["n": 1])
+}
+
 @Test func nextLetterSkipsMissingApostrophe() {
     let autocomplete = Autocomplete(words: ["don't", "done", "I'll", "in"])
-    // The apostrophe is still ahead, so "don't" counts once, by its "n".
-    expectWeights(after: "do", in: autocomplete, shares: ["n": 1])
-    expectWeights(after: "don", in: autocomplete, shares: ["t": 1 / 10, "e": 1 / 11])
-    expectWeights(after: "i", in: autocomplete, shares: ["l": 1 / 12, "n": 1 / 13])
-    expectWeights(after: "il", in: autocomplete, shares: ["l": 1])
-    // With the apostrophe typed, only the words that have it there count.
-    expectWeights(after: "I'", in: autocomplete, shares: ["l": 1])
-    expectWeights(after: "don’", in: autocomplete, shares: ["t": 1])
+    expectNormalizedWeights(after: "don", in: autocomplete, relativeShares: ["t": rankWeight(0), "e": rankWeight(1)])
+    expectNormalizedWeights(after: "i", in: autocomplete, relativeShares: ["l": rankWeight(2), "n": rankWeight(3)])
+    expectNormalizedWeights(after: "il", in: autocomplete, relativeShares: ["l": 1])
+}
 
-    // Word lists using curly apostrophes behave the same way.
+@Test func nextLetterAfterTypedApostropheRequiresApostrophe() {
+    let autocomplete = Autocomplete(words: ["don't", "done", "I'll", "in"])
+    expectNormalizedWeights(after: "I'", in: autocomplete, relativeShares: ["l": 1])
+    expectNormalizedWeights(after: "don’", in: autocomplete, relativeShares: ["t": 1])
+}
+
+@Test func nextLetterHandlesCurlyApostrophesInWordList() {
     let curlyList = Autocomplete(words: ["don’t", "done", "I’ll", "in"])
-    expectWeights(after: "don", in: curlyList, shares: ["t": 1 / 10, "e": 1 / 11])
-    expectWeights(after: "il", in: curlyList, shares: ["l": 1])
+    expectNormalizedWeights(after: "don", in: curlyList, relativeShares: ["t": rankWeight(0), "e": rankWeight(1)])
+    expectNormalizedWeights(after: "il", in: curlyList, relativeShares: ["l": 1])
 }
 
 @Test func nextLetterCountsUserWords() {
     let autocomplete = Autocomplete(words: ["the"], userWords: ["Thx"])
-    // A user's word counts as a common one does.
-    expectWeights(after: "th", in: autocomplete, shares: ["e": 1 / 10, "x": 1 / 60])
+    expectNormalizedWeights(after: "th", in: autocomplete, relativeShares: ["e": rankWeight(0), "x": rankWeight(expectedUserWordRank)])
 }
 
 @Test func nextLetterInEnglish() throws {
