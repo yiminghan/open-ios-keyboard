@@ -10,17 +10,48 @@ final class KeyboardViewController: UIInputViewController {
     // Extension-local defaults remain writable without Allow Full Access.
     private static let localDefaults = UserDefaults.standard
 
+    private static let barDockButtonWidth: CGFloat = 40
+    private static let barDockInset: CGFloat = 48
+
     private let sharedDefaults = KeyboardSettings.sharedDefaults()
+    private lazy var alignmentStore = KeyboardAlignmentStore(
+        sharedDefaults: sharedDefaults,
+        localDefaults: Self.localDefaults
+    )
     private var settings = KeyboardSettings()
+    private var keyboardAlignment: KeyboardAlignment = .full
+    private var foldedWidth: CGFloat?
+    private var lastOneHandedLayout: OneHandedLayout?
     private let session = KeyboardSession(
         preferences: UserDefaultsInputModePreferences(defaults: KeyboardViewController.localDefaults)
     )
     private var autocomplete: Autocomplete?
+    private let dockContainer = UIView()
+    private let topBarContainer = UIView()
     private let keyboardView = KeyboardView()
     private let suggestionBar = SuggestionBar()
     private let candidateBar = CandidateBarView()
+    private lazy var leftDockButton = OneHandedBarButton(
+        symbolName: "keyboard.onehanded.left",
+        accessibilityLabel: "Shift keyboard left"
+    ) { [weak self] in
+        self?.setKeyboardAlignment(.left, animated: true)
+    }
+    private lazy var rightDockButton = OneHandedBarButton(
+        symbolName: "keyboard.onehanded.right",
+        accessibilityLabel: "Shift keyboard right"
+    ) { [weak self] in
+        self?.setKeyboardAlignment(.right, animated: true)
+    }
+    private let gutterView = OneHandedGutterView()
     private var barHeightConstraint: NSLayoutConstraint?
     private var keysHeightConstraint: NSLayoutConstraint?
+    private var dockLeftConstraint: NSLayoutConstraint?
+    private var dockRightConstraint: NSLayoutConstraint?
+    private var barContentLeftConstraint: NSLayoutConstraint?
+    private var barContentRightConstraint: NSLayoutConstraint?
+    private var gutterLeftConstraint: NSLayoutConstraint?
+    private var gutterRightConstraint: NSLayoutConstraint?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -60,34 +91,93 @@ final class KeyboardViewController: UIInputViewController {
         #endif
 
         settings = KeyboardSettings.load(from: sharedDefaults)
+        keyboardAlignment = alignmentStore.load()
+        foldedWidth = alignmentStore.loadFoldedWidth()
         loadAutocomplete()
         observeSettingsChanges()
 
+        gutterView.onSelectAlignment = { [weak self] alignment in
+            self?.setKeyboardAlignment(alignment, animated: true)
+        }
+        gutterView.isHidden = true
+        leftDockButton.isHidden = true
+        rightDockButton.isHidden = true
+
+        dockContainer.translatesAutoresizingMaskIntoConstraints = false
+        topBarContainer.translatesAutoresizingMaskIntoConstraints = false
         suggestionBar.translatesAutoresizingMaskIntoConstraints = false
         candidateBar.translatesAutoresizingMaskIntoConstraints = false
         keyboardView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(suggestionBar)
-        view.addSubview(candidateBar)
-        view.addSubview(keyboardView)
-        let barHeightConstraint = suggestionBar.heightAnchor.constraint(equalToConstant: 0)
+        leftDockButton.translatesAutoresizingMaskIntoConstraints = false
+        rightDockButton.translatesAutoresizingMaskIntoConstraints = false
+        gutterView.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(gutterView)
+        view.addSubview(dockContainer)
+        dockContainer.addSubview(topBarContainer)
+        topBarContainer.addSubview(suggestionBar)
+        topBarContainer.addSubview(candidateBar)
+        topBarContainer.addSubview(leftDockButton)
+        topBarContainer.addSubview(rightDockButton)
+        dockContainer.addSubview(keyboardView)
+
+        let barHeightConstraint = topBarContainer.heightAnchor.constraint(equalToConstant: 0)
         let keysHeightConstraint = keyboardView.heightAnchor.constraint(equalToConstant: 0)
+        let dockLeftConstraint = dockContainer.leftAnchor.constraint(equalTo: view.leftAnchor)
+        let dockRightConstraint = dockContainer.rightAnchor.constraint(equalTo: view.rightAnchor)
+        let barContentLeftConstraint = suggestionBar.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor)
+        let barContentRightConstraint = suggestionBar.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor)
+        let gutterLeftConstraint = gutterView.leftAnchor.constraint(equalTo: view.leftAnchor)
+        let gutterRightConstraint = gutterView.rightAnchor.constraint(equalTo: view.rightAnchor)
         // Below .required to avoid conflicts while iOS sizes the keyboard.
         barHeightConstraint.priority = .required - 1
         keysHeightConstraint.priority = .required - 1
+        dockLeftConstraint.priority = .required - 1
+        dockRightConstraint.priority = .required - 1
+        barContentLeftConstraint.priority = .required - 1
+        barContentRightConstraint.priority = .required - 1
+        gutterLeftConstraint.priority = .required - 1
+        gutterRightConstraint.priority = .required - 1
         self.barHeightConstraint = barHeightConstraint
         self.keysHeightConstraint = keysHeightConstraint
+        self.dockLeftConstraint = dockLeftConstraint
+        self.dockRightConstraint = dockRightConstraint
+        self.barContentLeftConstraint = barContentLeftConstraint
+        self.barContentRightConstraint = barContentRightConstraint
+        self.gutterLeftConstraint = gutterLeftConstraint
+        self.gutterRightConstraint = gutterRightConstraint
         NSLayoutConstraint.activate([
-            suggestionBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            suggestionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            suggestionBar.topAnchor.constraint(equalTo: view.topAnchor),
-            candidateBar.leadingAnchor.constraint(equalTo: suggestionBar.leadingAnchor),
-            candidateBar.trailingAnchor.constraint(equalTo: suggestionBar.trailingAnchor),
+            dockLeftConstraint,
+            dockRightConstraint,
+            dockContainer.topAnchor.constraint(equalTo: view.topAnchor),
+            dockContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            topBarContainer.leftAnchor.constraint(equalTo: dockContainer.leftAnchor),
+            topBarContainer.rightAnchor.constraint(equalTo: dockContainer.rightAnchor),
+            topBarContainer.topAnchor.constraint(equalTo: dockContainer.topAnchor),
+            barContentLeftConstraint,
+            barContentRightConstraint,
+            suggestionBar.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            suggestionBar.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+            candidateBar.leftAnchor.constraint(equalTo: suggestionBar.leftAnchor),
+            candidateBar.rightAnchor.constraint(equalTo: suggestionBar.rightAnchor),
             candidateBar.topAnchor.constraint(equalTo: suggestionBar.topAnchor),
             candidateBar.bottomAnchor.constraint(equalTo: suggestionBar.bottomAnchor),
-            keyboardView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            keyboardView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            keyboardView.topAnchor.constraint(equalTo: suggestionBar.bottomAnchor),
-            keyboardView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            leftDockButton.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor, constant: 4),
+            leftDockButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            leftDockButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+            leftDockButton.widthAnchor.constraint(equalToConstant: Self.barDockButtonWidth),
+            rightDockButton.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor, constant: -4),
+            rightDockButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            rightDockButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+            rightDockButton.widthAnchor.constraint(equalToConstant: Self.barDockButtonWidth),
+            keyboardView.leftAnchor.constraint(equalTo: dockContainer.leftAnchor),
+            keyboardView.rightAnchor.constraint(equalTo: dockContainer.rightAnchor),
+            keyboardView.topAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+            keyboardView.bottomAnchor.constraint(equalTo: dockContainer.bottomAnchor),
+            gutterLeftConstraint,
+            gutterRightConstraint,
+            gutterView.topAnchor.constraint(equalTo: keyboardView.topAnchor),
+            gutterView.bottomAnchor.constraint(equalTo: keyboardView.bottomAnchor),
             barHeightConstraint,
             keysHeightConstraint,
         ])
@@ -215,12 +305,75 @@ final class KeyboardViewController: UIInputViewController {
 
     private func syncWithHost() {
         settings = KeyboardSettings.load(from: sharedDefaults)
+        if let syncedAlignment = alignmentStore.syncFromShared() {
+            keyboardAlignment = syncedAlignment
+        }
         if var autocomplete, autocomplete.autoCapitalizesWords != settings.allowsWordAutoCapitalization {
             autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
             setAutocomplete(autocomplete)
         }
         render()
         apply(session.contextDidChange(contextBefore))
+    }
+
+    private func setKeyboardAlignment(_ alignment: KeyboardAlignment, animated: Bool) {
+        guard alignment != keyboardAlignment else { return }
+        keyboardAlignment = alignment
+        alignmentStore.save(alignment)
+        updateOneHandedLayout(showsCandidateBar: session.state.showsCandidateBar, animated: animated)
+    }
+
+    private func updateOneHandedLayout(showsCandidateBar: Bool, animated: Bool) {
+        let containerWidth = view.bounds.width
+        if containerWidth >= KeyboardGeometry.minimumOneHandedWidth,
+           containerWidth < KeyboardGeometry.minimumWideWidth,
+           foldedWidth != containerWidth {
+            foldedWidth = containerWidth
+            alignmentStore.saveFoldedWidth(containerWidth)
+        }
+        let oneHanded = KeyboardGeometry.oneHandedLayout(
+            alignment: keyboardAlignment,
+            inWidth: containerWidth,
+            foldedWidth: foldedWidth
+        )
+        let showsFullWidthDockButtons = oneHanded.supportsAlignment && oneHanded.activeAlignment == .full
+        let desiredBarHeight = (showsCandidateBar || showsFullWidthDockButtons) ? barHeight : 0
+        let layoutChanged = oneHanded != lastOneHandedLayout
+        let buttonsChanged = leftDockButton.isHidden == showsFullWidthDockButtons
+        let barHeightChanged = barHeightConstraint?.constant != desiredBarHeight
+        guard layoutChanged || buttonsChanged || barHeightChanged else { return }
+        lastOneHandedLayout = oneHanded
+
+        barHeightConstraint?.constant = desiredBarHeight
+        leftDockButton.isHidden = !showsFullWidthDockButtons
+        rightDockButton.isHidden = !showsFullWidthDockButtons
+        let barInset: CGFloat = showsFullWidthDockButtons ? Self.barDockInset : 0
+        barContentLeftConstraint?.constant = barInset
+        barContentRightConstraint?.constant = -barInset
+
+        dockLeftConstraint?.constant = oneHanded.contentMinX
+        dockRightConstraint?.constant = -(containerWidth - oneHanded.contentMinX - oneHanded.contentWidth)
+
+        if let gutterMinX = oneHanded.gutterMinX, let gutterWidth = oneHanded.gutterWidth {
+            gutterView.alignment = oneHanded.activeAlignment
+            gutterView.isHidden = false
+            gutterLeftConstraint?.constant = gutterMinX
+            gutterRightConstraint?.constant = -(containerWidth - gutterMinX - gutterWidth)
+        } else {
+            gutterView.isHidden = true
+            gutterLeftConstraint?.constant = 0
+            gutterRightConstraint?.constant = 0
+        }
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState]
+            ) {
+                self.view.layoutIfNeeded()
+            }
+        }
     }
 
     private func render() {
@@ -265,8 +418,8 @@ final class KeyboardViewController: UIInputViewController {
         }
         suggestionBar.isHidden = showsCandidates || !state.showsCandidateBar
 
-        barHeightConstraint?.constant = state.showsCandidateBar ? barHeight : 0
         keysHeightConstraint?.constant = CGFloat(state.layout.rows) * rowHeight
+        updateOneHandedLayout(showsCandidateBar: state.showsCandidateBar, animated: false)
     }
 }
 

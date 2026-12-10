@@ -8,6 +8,7 @@ import Testing
     #expect(!settings.skipAllAutoCapitalization)
     #expect(!settings.allowsAutoShift)
     #expect(settings.allowsWordAutoCapitalization)
+    #expect(settings.keyboardAlignment == .full)
 }
 
 @Test func skipAllAutoCapitalizationOverridesAutoShift() {
@@ -28,9 +29,50 @@ import Testing
     #expect(KeyboardSettings.load(from: defaults) == KeyboardSettings())
     #expect(KeyboardSettings.load(from: nil) == KeyboardSettings())
 
-    let updated = KeyboardSettings(autoCapitalize: true, skipAllAutoCapitalization: true)
+    let updated = KeyboardSettings(
+        autoCapitalize: true,
+        skipAllAutoCapitalization: true,
+        keyboardAlignment: .right
+    )
     updated.save(to: defaults)
     #expect(KeyboardSettings.load(from: defaults) == updated)
+}
+
+@Test func alignmentStorePersistsLocallyAndSyncsSharedChanges() throws {
+    let sharedSuite = "org.openkeyboard.tests.shared.\(UUID().uuidString)"
+    let localSuite = "org.openkeyboard.tests.local.\(UUID().uuidString)"
+    let shared = try #require(UserDefaults(suiteName: sharedSuite))
+    let local = try #require(UserDefaults(suiteName: localSuite))
+    defer {
+        shared.removePersistentDomain(forName: sharedSuite)
+        local.removePersistentDomain(forName: localSuite)
+    }
+
+    // Without shared defaults (no Allow Full Access), switches still persist in local defaults.
+    var localOnly = KeyboardAlignmentStore(sharedDefaults: nil, localDefaults: local)
+    #expect(localOnly.load() == .full)
+    localOnly.save(.left)
+    var reopenedLocalOnly = KeyboardAlignmentStore(sharedDefaults: nil, localDefaults: local)
+    #expect(reopenedLocalOnly.load() == .left)
+    #expect(reopenedLocalOnly.syncFromShared() == nil)
+
+    // With shared defaults (Allow Full Access), saves sync to shared and host changes propagate back.
+    var synced = KeyboardAlignmentStore(sharedDefaults: shared, localDefaults: local)
+    synced.save(.right)
+    #expect(KeyboardSettings.load(from: shared).keyboardAlignment == .right)
+    #expect(synced.syncFromShared() == nil)
+
+    shared.set(KeyboardAlignment.full.rawValue, forKey: KeyboardSettings.Key.keyboardAlignment)
+    #expect(synced.syncFromShared() == .full)
+    #expect(synced.syncFromShared() == nil)
+
+    // Folded width persists locally and ignores out-of-range widths.
+    #expect(synced.loadFoldedWidth() == nil)
+    synced.saveFoldedWidth(100)
+    synced.saveFoldedWidth(800)
+    #expect(synced.loadFoldedWidth() == nil)
+    synced.saveFoldedWidth(466)
+    #expect(synced.loadFoldedWidth() == 466)
 }
 
 @Test func derivesAppGroupIdentifierFromBundleIdentifier() {

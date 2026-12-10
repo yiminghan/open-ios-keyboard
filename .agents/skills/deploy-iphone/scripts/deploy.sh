@@ -55,6 +55,7 @@ for d in data.get("result", {}).get("devices", []):
     })
 
 connected = [d for d in physical if d["state"] == "connected"]
+reachable = [d for d in physical if d["state"] in ("connected", "disconnected")]
 
 def matches(d, q):
     if not q:
@@ -65,6 +66,10 @@ def matches(d, q):
     return q in haystack
 
 candidates = [d for d in connected if matches(d, query)]
+if not candidates:
+    # `devicectl list devices` often reports paired Wi-Fi devices as `disconnected`
+    # until `xcodebuild` / `devicectl device install` wakes the tunnel on demand.
+    candidates = [d for d in reachable if matches(d, query)]
 if not candidates:
     print("ERROR: No matching connected physical device found.", file=sys.stderr)
     if physical:
@@ -87,10 +92,32 @@ PY
 IFS=$'\t' read -r UDID DEVICE_NAME PRODUCT_TYPE <<< "$DEVICE_INFO"
 echo "Target device: $DEVICE_NAME ($PRODUCT_TYPE, $UDID)"
 
+# In git worktrees where local signing edits aren't committed, fall back to the
+# DEVELOPMENT_TEAM configured in another worktree (e.g. the primary checkout).
+EXTRA_XCODE_ARGS=()
+if [[ -n "${DEVELOPMENT_TEAM:-}" ]]; then
+  EXTRA_XCODE_ARGS+=("DEVELOPMENT_TEAM=$DEVELOPMENT_TEAM")
+elif ! grep -qE 'DEVELOPMENT_TEAM = [A-Z0-9]+;' "$PROJECT/project.pbxproj"; then
+  DETECTED_TEAM="$(git -C "$REPO_ROOT" worktree list --porcelain 2>/dev/null | awk '/^worktree / { sub(/^worktree /, ""); print }' | while IFS= read -r wt; do
+    pbx="$wt/OpenKeyboard.xcodeproj/project.pbxproj"
+    if [[ -f "$pbx" ]]; then
+      team="$(sed -nE 's/.*DEVELOPMENT_TEAM = ([A-Z0-9]+);.*/\1/p' "$pbx" | head -n 1)"
+      if [[ -n "$team" ]]; then
+        printf '%s\n' "$team"
+        break
+      fi
+    fi
+  done)"
+  if [[ -n "$DETECTED_TEAM" ]]; then
+    EXTRA_XCODE_ARGS+=("DEVELOPMENT_TEAM=$DETECTED_TEAM")
+  fi
+fi
+
 BUILD_SETTINGS="$(xcodebuild \
   -project "$PROJECT" \
   -scheme "$SCHEME" \
   -destination "id=$UDID" \
+  ${EXTRA_XCODE_ARGS[@]+"${EXTRA_XCODE_ARGS[@]}"} \
   -showBuildSettings 2>/dev/null)"
 
 BUILT_PRODUCTS_DIR="$(printf '%s\n' "$BUILD_SETTINGS" | awk -F ' = ' '$1 ~ /BUILT_PRODUCTS_DIR$/ { print $2; exit }')"
@@ -112,6 +139,7 @@ run_build() {
     -project "$PROJECT" \
     -scheme "$SCHEME" \
     -destination "id=$UDID" \
+    ${EXTRA_XCODE_ARGS[@]+"${EXTRA_XCODE_ARGS[@]}"} \
     -allowProvisioningUpdates \
     "${actions[@]}"
 }

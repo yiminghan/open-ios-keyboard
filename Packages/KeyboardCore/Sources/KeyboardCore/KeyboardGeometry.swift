@@ -6,7 +6,94 @@ public struct KeyFrame: Equatable, Sendable {
     public var visualFrame: CGRect
 }
 
+public struct OneHandedLayout: Equatable, Sendable {
+    public var supportsAlignment: Bool
+    public var activeAlignment: KeyboardAlignment
+    public var contentMinX: CGFloat
+    public var contentWidth: CGFloat
+    public var gutterMinX: CGFloat?
+    public var gutterWidth: CGFloat?
+
+    public init(
+        supportsAlignment: Bool,
+        activeAlignment: KeyboardAlignment,
+        contentMinX: CGFloat,
+        contentWidth: CGFloat,
+        gutterMinX: CGFloat? = nil,
+        gutterWidth: CGFloat? = nil
+    ) {
+        self.supportsAlignment = supportsAlignment
+        self.activeAlignment = activeAlignment
+        self.contentMinX = contentMinX
+        self.contentWidth = contentWidth
+        self.gutterMinX = gutterMinX
+        self.gutterWidth = gutterWidth
+    }
+}
+
 public enum KeyboardGeometry {
+    /// Width threshold above which the keyboard can dock to one side (unfolded foldables, iPads, landscape).
+    public static let minimumWideWidth: CGFloat = 500
+    /// Fallback docked width matching a folded cover screen before a folded width has been observed.
+    public static let defaultOneHandedWidth: CGFloat = 450
+    public static let minimumOneHandedWidth: CGFloat = 300
+    public static let minimumGutterWidth: CGFloat = 72
+
+    public static func oneHandedLayout(
+        alignment: KeyboardAlignment,
+        inWidth containerWidth: CGFloat,
+        foldedWidth: CGFloat? = nil
+    ) -> OneHandedLayout {
+        let width = max(0, containerWidth)
+        guard width >= minimumWideWidth else {
+            return OneHandedLayout(
+                supportsAlignment: false,
+                activeAlignment: .full,
+                contentMinX: 0,
+                contentWidth: width
+            )
+        }
+        guard alignment != .full else {
+            return OneHandedLayout(
+                supportsAlignment: true,
+                activeAlignment: .full,
+                contentMinX: 0,
+                contentWidth: width
+            )
+        }
+        let targetWidth = foldedWidth.map { min(max($0, minimumOneHandedWidth), minimumWideWidth) }
+            ?? defaultOneHandedWidth
+        let maxContentWidth = max(minimumOneHandedWidth, width - minimumGutterWidth)
+        let contentWidth = min(targetWidth, maxContentWidth)
+        let gutterWidth = width - contentWidth
+        switch alignment {
+        case .left:
+            return OneHandedLayout(
+                supportsAlignment: true,
+                activeAlignment: .left,
+                contentMinX: 0,
+                contentWidth: contentWidth,
+                gutterMinX: contentWidth,
+                gutterWidth: gutterWidth
+            )
+        case .right:
+            return OneHandedLayout(
+                supportsAlignment: true,
+                activeAlignment: .right,
+                contentMinX: gutterWidth,
+                contentWidth: contentWidth,
+                gutterMinX: 0,
+                gutterWidth: gutterWidth
+            )
+        case .full:
+            return OneHandedLayout(
+                supportsAlignment: true,
+                activeAlignment: .full,
+                contentMinX: 0,
+                contentWidth: width
+            )
+        }
+    }
     /// Returns frames in layout order, in points.
     /// `keySpacing` is the gap between adjacent keys; `edgeInsets` is the outer margin around the grid.
     public static func frames(

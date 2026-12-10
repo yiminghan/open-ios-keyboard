@@ -278,3 +278,57 @@ func visualCenterOfEveryKeyStillPressesIt(weights: [Character: Double]) {
     )
     #expect(try #require(areas[.character("t")]) > 2 * (try #require(areas[.character("y")])))
 }
+
+@Test func oneHandedLayoutAppliesOnlyOnWideScreens() {
+    // Narrow portrait screen stays full width even if left/right alignment is preferred.
+    let portrait = KeyboardGeometry.oneHandedLayout(alignment: .right, inWidth: 393)
+    #expect(!portrait.supportsAlignment)
+    #expect(portrait.activeAlignment == .full)
+    #expect(portrait.contentMinX == 0)
+    #expect(portrait.contentWidth == 393)
+    #expect(portrait.gutterMinX == nil)
+    #expect(portrait.gutterWidth == nil)
+
+    // Wide screen supports alignment and stays full width when set to .full.
+    let wideFull = KeyboardGeometry.oneHandedLayout(alignment: .full, inWidth: 800)
+    #expect(wideFull.supportsAlignment)
+    #expect(wideFull.activeAlignment == .full)
+    #expect(wideFull.contentMinX == 0)
+    #expect(wideFull.contentWidth == 800)
+    #expect(wideFull.gutterWidth == nil)
+}
+
+@Test func oneHandedLayoutDocksLeftOrRightOnWideScreens() {
+    // Before a folded width is observed, uses the default cover-screen width (450pt).
+    let left = KeyboardGeometry.oneHandedLayout(alignment: .left, inWidth: 800)
+    #expect(left.supportsAlignment)
+    #expect(left.activeAlignment == .left)
+    #expect(left.contentMinX == 0)
+    #expect(left.contentWidth == 450)
+    #expect(left.gutterMinX == 450)
+    #expect(left.gutterWidth == 350)
+
+    let right = KeyboardGeometry.oneHandedLayout(alignment: .right, inWidth: 800)
+    #expect(right.supportsAlignment)
+    #expect(right.activeAlignment == .right)
+    #expect(right.contentMinX == 350)
+    #expect(right.contentWidth == 450)
+    #expect(right.gutterMinX == 0)
+    #expect(right.gutterWidth == 350)
+
+    // When the device's folded width is known (e.g. Duo cover screen at 466pt), match it 1:1.
+    let duoMatched = KeyboardGeometry.oneHandedLayout(alignment: .right, inWidth: 801, foldedWidth: 466)
+    #expect(duoMatched.contentWidth == 466)
+    #expect(duoMatched.contentMinX == 335)
+    #expect(duoMatched.gutterWidth == 335)
+
+    // Narrower phone portrait width is preserved when rotated to landscape.
+    let phoneMatched = KeyboardGeometry.oneHandedLayout(alignment: .left, inWidth: 690, foldedWidth: 393)
+    #expect(phoneMatched.contentWidth == 393)
+    #expect(phoneMatched.gutterWidth == 297)
+
+    // Minimum wide threshold still preserves a gutter for the side controls.
+    let minWide = KeyboardGeometry.oneHandedLayout(alignment: .left, inWidth: 500, foldedWidth: 466)
+    #expect(minWide.contentWidth == 428)
+    #expect(minWide.gutterWidth == 72)
+}

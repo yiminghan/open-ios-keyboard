@@ -1,4 +1,11 @@
+import CoreGraphics
 import Foundation
+
+public enum KeyboardAlignment: String, CaseIterable, Hashable, Sendable {
+    case full
+    case left
+    case right
+}
 
 public struct KeyboardSettings: Equatable, Sendable {
     public static let defaultAppGroupIdentifier = "group.org.openkeyboard.OpenKeyboard"
@@ -7,6 +14,7 @@ public struct KeyboardSettings: Equatable, Sendable {
     public enum Key {
         public static let autoCapitalize = "autoCapitalize"
         public static let skipAllAutoCapitalization = "skipAllAutoCapitalization"
+        public static let keyboardAlignment = "keyboardAlignment"
     }
 
     /// Enables automatic shift according to the host field’s capitalization trait.
@@ -15,12 +23,17 @@ public struct KeyboardSettings: Equatable, Sendable {
     /// Overrides automatic shift and capitalization by corrections or suggestions.
     public var skipAllAutoCapitalization: Bool
 
+    /// Preferred horizontal alignment on wide screens.
+    public var keyboardAlignment: KeyboardAlignment
+
     public init(
         autoCapitalize: Bool = false,
-        skipAllAutoCapitalization: Bool = false
+        skipAllAutoCapitalization: Bool = false,
+        keyboardAlignment: KeyboardAlignment = .full
     ) {
         self.autoCapitalize = autoCapitalize
         self.skipAllAutoCapitalization = skipAllAutoCapitalization
+        self.keyboardAlignment = keyboardAlignment
     }
 
     public var allowsAutoShift: Bool {
@@ -37,15 +50,19 @@ public struct KeyboardSettings: Equatable, Sendable {
 
     public static func load(from defaults: UserDefaults?) -> KeyboardSettings {
         guard let defaults else { return KeyboardSettings() }
+        let alignment = defaults.string(forKey: Key.keyboardAlignment)
+            .flatMap(KeyboardAlignment.init(rawValue:)) ?? .full
         return KeyboardSettings(
             autoCapitalize: defaults.bool(forKey: Key.autoCapitalize),
-            skipAllAutoCapitalization: defaults.bool(forKey: Key.skipAllAutoCapitalization)
+            skipAllAutoCapitalization: defaults.bool(forKey: Key.skipAllAutoCapitalization),
+            keyboardAlignment: alignment
         )
     }
 
     public func save(to defaults: UserDefaults?) {
         defaults?.set(autoCapitalize, forKey: Key.autoCapitalize)
         defaults?.set(skipAllAutoCapitalization, forKey: Key.skipAllAutoCapitalization)
+        defaults?.set(keyboardAlignment.rawValue, forKey: Key.keyboardAlignment)
     }
 
     public static func appGroupIdentifier(forBundleIdentifier bundleIdentifier: String?) -> String {
@@ -61,5 +78,61 @@ public struct KeyboardSettings: Equatable, Sendable {
 
     public static func sharedDefaults(bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> UserDefaults? {
         UserDefaults(suiteName: appGroupIdentifier(forBundleIdentifier: bundleIdentifier))
+    }
+}
+
+/// Persists the wide-screen keyboard alignment across shared App Group defaults and extension-local defaults.
+public struct KeyboardAlignmentStore {
+    private static let foldedWidthKey = "keyboardFoldedWidth"
+
+    private let sharedDefaults: UserDefaults?
+    private let localDefaults: UserDefaults
+    private var lastSharedValue: KeyboardAlignment?
+
+    public init(sharedDefaults: UserDefaults?, localDefaults: UserDefaults) {
+        self.sharedDefaults = sharedDefaults
+        self.localDefaults = localDefaults
+        self.lastSharedValue = Self.read(from: sharedDefaults)
+    }
+
+    public mutating func load() -> KeyboardAlignment {
+        let shared = Self.read(from: sharedDefaults)
+        lastSharedValue = shared
+        if let shared {
+            localDefaults.set(shared.rawValue, forKey: KeyboardSettings.Key.keyboardAlignment)
+            return shared
+        }
+        return Self.read(from: localDefaults) ?? .full
+    }
+
+    public mutating func syncFromShared() -> KeyboardAlignment? {
+        let shared = Self.read(from: sharedDefaults)
+        guard shared != lastSharedValue else { return nil }
+        lastSharedValue = shared
+        guard let shared else { return nil }
+        localDefaults.set(shared.rawValue, forKey: KeyboardSettings.Key.keyboardAlignment)
+        return shared
+    }
+
+    public mutating func save(_ alignment: KeyboardAlignment) {
+        localDefaults.set(alignment.rawValue, forKey: KeyboardSettings.Key.keyboardAlignment)
+        sharedDefaults?.set(alignment.rawValue, forKey: KeyboardSettings.Key.keyboardAlignment)
+        lastSharedValue = Self.read(from: sharedDefaults)
+    }
+
+    public func loadFoldedWidth() -> CGFloat? {
+        let width = localDefaults.double(forKey: Self.foldedWidthKey)
+        return width >= KeyboardGeometry.minimumOneHandedWidth ? CGFloat(width) : nil
+    }
+
+    public func saveFoldedWidth(_ width: CGFloat) {
+        guard width >= KeyboardGeometry.minimumOneHandedWidth,
+              width < KeyboardGeometry.minimumWideWidth else { return }
+        localDefaults.set(Double(width), forKey: Self.foldedWidthKey)
+    }
+
+    private static func read(from defaults: UserDefaults?) -> KeyboardAlignment? {
+        defaults?.string(forKey: KeyboardSettings.Key.keyboardAlignment)
+            .flatMap(KeyboardAlignment.init(rawValue:))
     }
 }
