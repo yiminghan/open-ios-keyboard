@@ -36,7 +36,7 @@ final class KeyboardView: UIView {
         var firesOnRelease: Bool
     }
 
-    private static let keySpacing = CGSize(width: 6, height: 11)
+    private static let standardKeySpacing = CGSize(width: 6, height: 11)
     private static let repeatDelay: TimeInterval = 0.5
     private static let repeatInterval: TimeInterval = 0.1
 
@@ -44,15 +44,25 @@ final class KeyboardView: UIView {
     private var keyViews: [KeyView] = []
     private var keyFrames: [KeyFrame] = []
     private let alternativesView = AlternativesListView()
+    private let symbolGridView = SymbolGridView()
     private var trackedTouches: [UITouch: TrackedTouch] = [:]
     private var repeatTimer: Timer?
+
+    private var keySpacing: CGSize {
+        layout.style == .grid ? .zero : Self.standardKeySpacing
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         backgroundColor = .hitTestClear
         alternativesView.isHidden = true
+        symbolGridView.isHidden = true
+        symbolGridView.onSelect = { [weak self] symbol in
+            self?.onKeyPress?(.character(symbol))
+        }
         addSubview(alternativesView)
+        addSubview(symbolGridView)
         addSubview(globeButton)
     }
 
@@ -66,7 +76,7 @@ final class KeyboardView: UIView {
         keyViews.forEach { $0.removeFromSuperview() }
         keys = layout.keys.map(\.key)
         keyViews = keys.map { _ in KeyView() }
-        keyViews.forEach { insertSubview($0, belowSubview: globeButton) }
+        keyViews.forEach { insertSubview($0, belowSubview: alternativesView) }
         updateKeys()
         // Update synchronously so touches arriving before layout hit-test the new keys.
         updateFrames()
@@ -74,7 +84,10 @@ final class KeyboardView: UIView {
 
     private func updateKeys() {
         keys = layout.keys.map(\.key)
+        let appearance: KeyView.Appearance = layout.style == .grid ? .grid : .keycap
+        alternativesView.appearance = layout.style == .grid ? .grid : .keycap
         for (key, view) in zip(keys, keyViews) {
+            view.appearance = appearance
             view.content = switch key.label {
             case .text(let text): .text(text, size: Self.fontSize(for: key.labelSize))
             case .symbol(let name): .symbol(name)
@@ -102,7 +115,8 @@ final class KeyboardView: UIView {
     }
 
     private func updateFrames() {
-        keyFrames = KeyboardGeometry.frames(for: layout, in: bounds.size, keySpacing: Self.keySpacing)
+        let spacing = keySpacing
+        keyFrames = KeyboardGeometry.frames(for: layout, in: bounds.size, keySpacing: spacing)
         for (frame, view) in zip(keyFrames, keyViews) {
             view.frame = frame.visualFrame
         }
@@ -112,11 +126,22 @@ final class KeyboardView: UIView {
         } else {
             globeButton.isHidden = true
         }
-        if let frame = KeyboardGeometry.alternativesFrame(for: layout, in: bounds.size, keySpacing: Self.keySpacing) {
+        if let frame = KeyboardGeometry.alternativesFrame(for: layout, in: bounds.size, keySpacing: spacing) {
+            alternativesView.visibleRowCount = max(1, Int(layout.alternativesFrame?.height ?? 4))
             alternativesView.frame = frame
             alternativesView.isHidden = false
         } else {
             alternativesView.isHidden = true
+        }
+        if let symbolGrid = layout.symbolGrid,
+           let frame = KeyboardGeometry.symbolGridFrame(for: layout, in: bounds.size, keySpacing: spacing) {
+            symbolGridView.columnCount = symbolGrid.columns
+            symbolGridView.visibleRowCount = max(1, Int(symbolGrid.frame.height))
+            symbolGridView.symbols = symbolGrid.symbols
+            symbolGridView.frame = frame
+            symbolGridView.isHidden = false
+        } else {
+            symbolGridView.isHidden = true
         }
     }
 

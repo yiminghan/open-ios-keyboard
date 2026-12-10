@@ -2,8 +2,9 @@ import CoreGraphics
 import Foundation
 
 /// Pinyin on a 9-key pad (九宫格). A candidate covering only the leading digits
-/// leaves the rest composing; `alternatives` pin the next syllable's reading;
-/// "1" separates syllables while composing ("xi'an") and offers punctuation otherwise.
+/// leaves the rest composing; `alternatives` fill the left column while composing
+/// to pin the next syllable's reading; "1" separates syllables while composing
+/// ("xi'an") and offers punctuation otherwise.
 public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
     private struct Pin: Sendable {
         var letters: [UInt8]
@@ -36,7 +37,23 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
     private static let separatorCode = UInt8(ascii: "1")
     private static let digitCodes = UInt8(ascii: "1")...UInt8(ascii: "9")
     static let clearKey = "重输"
+    static let punctuationKey = "，。？"
     static let punctuation = ["，", "。", "？", "！", "、", "：", "；", "…", "～", "“", "”", "（", "）", "《", "》", "@"]
+    static let symbols = [
+        "$", "&", "@",
+        "+", "*", "!",
+        "/", "-", ":",
+        "，", "？", "。",
+        "！", "、", "；",
+        "…", "—", "·",
+        "“", "”", "‘",
+        "’", "（", "）",
+        "《", "》", "【",
+        "】", "#", "¥",
+        "%", "～", "=",
+        "(", ")", "[",
+        "]", "_", "\\",
+    ]
 
     public init() {
         self.init(dictionary: try? PinyinDictionary.bundled())
@@ -72,13 +89,18 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         } else if isPickingPunctuation {
             candidates = Self.punctuation.enumerated().map { Candidate(id: $0.offset, text: $0.element) }
         }
+        let alternatives: [Candidate] = if page == .letters, isComposing {
+            readings.enumerated().map {
+                Candidate(id: $0.offset, text: PinyinEngine.displayForm(ofSyllable: $0.element.letters))
+            }
+        } else {
+            []
+        }
         return InputMethodState(
             layout: layout,
             composition: isComposing ? Composition(text: compositionText, presentation: .inline) : nil,
             candidates: candidates,
-            alternatives: readings.enumerated().map {
-                Candidate(id: $0.offset, text: PinyinEngine.displayForm(ofSyllable: $0.element.letters))
-            },
+            alternatives: alternatives,
             // Otherwise the keyboard would change height with every word.
             reservesCandidateBar: true
         )
@@ -114,7 +136,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             return [.insert(Self.punctuation[candidate.id])]
 
         case .alternative(let alternative):
-            guard readings.indices.contains(alternative.id) else { return [] }
+            guard isComposing, readings.indices.contains(alternative.id) else { return [] }
             let reading = readings[alternative.id]
             if pins.last?.isComplete == false { pins.removeLast() }
             pins.append(Pin(letters: Array(reading.letters.utf8), isComplete: reading.isComplete))
@@ -174,6 +196,18 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
 
         case .custom(Self.clearKey):
             clearComposition()
+            return []
+
+        case .custom(Self.punctuationKey):
+            if isComposing {
+                let edits = commitEverything()
+                isPickingPunctuation = true
+                return edits
+            }
+            if wasPickingPunctuation {
+                return [.insert("，")]
+            }
+            isPickingPunctuation = true
             return []
 
         case .page(let newPage):
@@ -313,10 +347,8 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         expectedContexts = [context]
     }
 
-    private static let columns = 60.0
-    private static let sideWidth = 9.0
-    private static let padWidth = 14.0
-    private static let rightColumn = sideWidth + 3 * padWidth
+    private static let columns = 5.0
+    private static let rightColumn = 4.0
 
     private var layout: KeyboardLayout {
         switch page {
@@ -330,9 +362,12 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         var key = Key(.return)
         if isComposing {
             key.label = .text("确认")
+        } else if traits.returnKeyType == .default {
+            key.label = .symbol("return.left")
+            key.style = .modifier
         } else {
             key.label = .text(traits.returnKeyType.chineseTitle)
-            key.style = traits.returnKeyType == .default ? .modifier : .prominent
+            key.style = .prominent
         }
         return key
     }
@@ -341,35 +376,64 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         Key(action: .character(text), label: .text(text), labelSize: size, style: style)
     }
 
-    private static func labeled(_ action: KeyAction, _ label: String) -> Key {
-        Key(action: action, label: .text(label), style: action == .space ? .character : .modifier)
-    }
-
-    private static func leftColumn(_ texts: [String]) -> [KeyPlacement] {
-        let height = 3 / Double(texts.count)
-        return texts.enumerated().map { index, text in
-            KeyPlacement(textKey(text), column: 0, row: Double(index) * height, width: sideWidth, height: height)
-        }
+    private static func labeled(_ action: KeyAction, _ label: String, style: Key.Style? = nil) -> Key {
+        Key(action: action, label: .text(label), style: style ?? (action == .space ? .character : .modifier))
     }
 
     private static func pad(_ keys: [Key]) -> [KeyPlacement] {
         keys.enumerated().map { index, key in
-            KeyPlacement(
-                key,
-                column: sideWidth + Double(index % 3) * padWidth,
-                row: Double(index / 3),
-                width: padWidth
-            )
+            KeyPlacement(key, column: 1 + Double(index % 3), row: Double(index / 3), width: 1)
         }
     }
 
+    private func leftNavigationKeys(activePage: KeyboardPage) -> [KeyPlacement] {
+        let bottomLeft: Key = if traits.showsGlobeKey {
+            Key(.globe)
+        } else if let label = traits.inputModeSwitchLabel {
+            Self.labeled(.nextInputMode, label)
+        } else {
+            Self.textKey("、", size: .small)
+        }
+        return [
+            KeyPlacement(
+                Self.labeled(.page(.numbers), "123", style: activePage == .numbers ? .character : .modifier),
+                column: 0, row: 0
+            ),
+            KeyPlacement(
+                Self.labeled(.page(.letters), "拼音", style: activePage == .letters ? .character : .modifier),
+                column: 0, row: 1
+            ),
+            KeyPlacement(
+                Self.labeled(.page(.symbols), "符号", style: activePage == .symbols ? .character : .modifier),
+                column: 0, row: 2
+            ),
+            KeyPlacement(bottomLeft, column: 0, row: 3),
+        ]
+    }
+
+    private var rightColumnKeys: [KeyPlacement] {
+        let middleKey: Key = if isComposing {
+            Self.labeled(.custom(Self.clearKey), Self.clearKey)
+        } else if traits.showsGlobeKey, let label = traits.inputModeSwitchLabel {
+            Self.labeled(.nextInputMode, label)
+        } else if !traits.showsGlobeKey, traits.inputModeSwitchLabel == nil {
+            Self.textKey("；", size: .small)
+        } else {
+            Self.textKey("、", size: .small)
+        }
+        return [
+            KeyPlacement(Key(.backspace), column: Self.rightColumn, row: 0),
+            KeyPlacement(middleKey, column: Self.rightColumn, row: 1),
+            KeyPlacement(returnKey, column: Self.rightColumn, row: 2, height: 2),
+        ]
+    }
+
     private var padLayout: KeyboardLayout {
-        let letters = ["ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"]
+        let letters = ["abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"]
         var padKeys = [Key(
             action: .character("1"),
-            label: .text(isComposing ? "分词" : "，。？！"),
-            labelSize: .small,
-            secondaryLabel: "1",
+            label: .text("'词"),
+            labelSize: .medium,
             style: .character
         )]
         padKeys += letters.enumerated().map { index, letters in
@@ -377,86 +441,47 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
                 action: .character(String(index + 2)),
                 label: .text(letters),
                 labelSize: .medium,
-                secondaryLabel: String(index + 2),
                 style: .character
             )
         }
 
         var keys = Self.pad(padKeys)
+        if !isComposing {
+            keys += leftNavigationKeys(activePage: .letters)
+        }
         keys += [
-            KeyPlacement(Key(.backspace), column: Self.rightColumn, row: 0, width: Self.sideWidth),
             KeyPlacement(
-                isComposing ? Self.labeled(.custom(Self.clearKey), Self.clearKey) : Self.textKey("、"),
-                column: Self.rightColumn, row: 1, width: Self.sideWidth
+                Key(action: .custom(Self.punctuationKey), label: .text(", 。 ?"), labelSize: .small, style: .character),
+                column: 1, row: 3
             ),
-            KeyPlacement(returnKey, column: Self.rightColumn, row: 2, width: Self.sideWidth, height: 2),
+            KeyPlacement(Self.labeled(.space, "空格"), column: 2, row: 3, width: 2),
         ]
+        keys += rightColumnKeys
 
-        var leading = [Self.labeled(.page(.symbols), "符"), Key(.page(.numbers))]
-        if let label = traits.inputModeSwitchLabel {
-            leading.append(Self.labeled(.nextInputMode, label))
-        }
-        if traits.showsGlobeKey {
-            leading.append(Key(.globe))
-        }
-        let widths: [Double] = switch leading.count {
-        case 2: [9, 9]
-        case 3: [9, 8, 8]
-        default: [8, 8, 7.5, 7.5]
-        }
-        var column = 0.0
-        for (key, width) in zip(leading, widths) {
-            keys.append(KeyPlacement(key, column: column, row: 3, width: width))
-            column += width
-        }
-        keys.append(KeyPlacement(Self.labeled(.space, "空格"), column: column, row: 3, width: Self.rightColumn - column))
-
-        var layout = KeyboardLayout(columns: Self.columns, rows: 4, keys: keys)
-        let leftColumn = CGRect(x: 0, y: 0, width: Self.sideWidth, height: 3)
+        var layout = KeyboardLayout(columns: Self.columns, rows: 4, keys: keys, style: .grid)
         if isComposing {
-            layout.alternativesFrame = leftColumn
-        } else {
-            layout.keys += Self.leftColumn(["，", "。", "？", "！"])
+            layout.alternativesFrame = CGRect(x: 0, y: 0, width: 1, height: 4)
         }
         return layout
     }
 
     private var numberLayout: KeyboardLayout {
-        var keys = Self.leftColumn(["+", "-", "*", "/"])
+        var keys = leftNavigationKeys(activePage: .numbers)
         keys += Self.pad((1...9).map { Self.textKey(String($0), size: .large, style: .character) })
         keys += [
-            KeyPlacement(Key(.backspace), column: Self.rightColumn, row: 0, width: Self.sideWidth),
-            KeyPlacement(Self.textKey("."), column: Self.rightColumn, row: 1, width: Self.sideWidth),
-            KeyPlacement(returnKey, column: Self.rightColumn, row: 2, width: Self.sideWidth, height: 2),
-            KeyPlacement(Self.labeled(.page(.letters), "返回"), column: 0, row: 3, width: Self.sideWidth),
-            KeyPlacement(Self.labeled(.page(.symbols), "符"), column: Self.sideWidth, row: 3, width: Self.padWidth),
-            KeyPlacement(
-                Self.textKey("0", size: .large, style: .character),
-                column: Self.sideWidth + Self.padWidth, row: 3, width: Self.padWidth
-            ),
-            KeyPlacement(
-                Self.labeled(.space, "空格"),
-                column: Self.sideWidth + 2 * Self.padWidth, row: 3, width: Self.padWidth
-            ),
+            KeyPlacement(Self.textKey(".", size: .large, style: .character), column: 1, row: 3),
+            KeyPlacement(Self.textKey("0", size: .large, style: .character), column: 2, row: 3),
+            KeyPlacement(Self.labeled(.space, "空格"), column: 3, row: 3),
         ]
-        return KeyboardLayout(columns: Self.columns, rows: 4, keys: keys)
+        keys += rightColumnKeys
+        return KeyboardLayout(columns: Self.columns, rows: 4, keys: keys, style: .grid)
     }
 
     private var symbolLayout: KeyboardLayout {
-        func row(_ symbols: String) -> [KeySlot] {
-            symbols.map { KeySlot(Self.textKey(String($0), style: .character)) }
-        }
-        return KeyboardLayout(rows: [
-            row("，。？！、；：…—·"),
-            row("“”‘’（）《》【】"),
-            row("@#¥%*+-/") + [KeySlot(.backspace, width: .units(2))],
-            [
-                KeySlot(Self.labeled(.page(.letters), "返回"), width: .units(2)),
-                KeySlot(.page(.numbers), width: .units(1.5)),
-                KeySlot(Self.labeled(.space, "空格"), width: .flexible),
-                KeySlot(returnKey, width: .units(2.5)),
-            ],
-        ])
+        let keys = leftNavigationKeys(activePage: .symbols) + rightColumnKeys
+        var layout = KeyboardLayout(columns: Self.columns, rows: 4, keys: keys, style: .grid)
+        layout.symbolGrid = SymbolGrid(frame: CGRect(x: 1, y: 0, width: 3, height: 4), columns: 3, symbols: Self.symbols)
+        return layout
     }
 }
 

@@ -7,9 +7,21 @@ final class KeyView: UIView {
         case prominent
     }
 
+    enum Appearance {
+        case keycap
+        case grid
+    }
+
     enum Content: Equatable {
         case text(String, size: CGFloat)
         case symbol(String)
+    }
+
+    var appearance: Appearance = .keycap {
+        didSet {
+            guard appearance != oldValue else { return }
+            updateAppearance()
+        }
     }
 
     var style: Style = .character {
@@ -59,7 +71,10 @@ final class KeyView: UIView {
         addSubview(label)
         addSubview(secondaryLabel)
         addSubview(imageView)
-        updateColors()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.updateColors()
+        }
+        updateAppearance()
     }
 
     @available(*, unavailable)
@@ -78,7 +93,25 @@ final class KeyView: UIView {
                 .inset(by: UIEdgeInsets(top: secondaryHeight, left: 0, bottom: 2, right: 0))
         }
         imageView.frame = bounds
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+        layer.shadowPath = appearance == .keycap
+            ? UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+            : nil
+    }
+
+    private func updateAppearance() {
+        switch appearance {
+        case .keycap:
+            layer.cornerRadius = 5
+            layer.shadowOpacity = 0.3
+            layer.borderWidth = 0
+        case .grid:
+            layer.cornerRadius = 0
+            layer.shadowOpacity = 0
+            layer.shadowPath = nil
+            layer.borderWidth = 0.5
+        }
+        updateColors()
+        setNeedsLayout()
     }
 
     private func updateContent() {
@@ -97,13 +130,27 @@ final class KeyView: UIView {
     }
 
     private func updateColors() {
-        switch style {
-        case .character:
-            backgroundColor = isHighlighted ? .modifierKey : .characterKey
-        case .modifier:
-            backgroundColor = isHighlighted ? .characterKey : .modifierKey
-        case .prominent:
-            backgroundColor = isHighlighted ? .characterKey : .systemBlue
+        switch appearance {
+        case .keycap:
+            switch style {
+            case .character:
+                backgroundColor = isHighlighted ? .modifierKey : .characterKey
+            case .modifier:
+                backgroundColor = isHighlighted ? .characterKey : .modifierKey
+            case .prominent:
+                backgroundColor = isHighlighted ? .characterKey : .systemBlue
+            }
+            layer.borderColor = nil
+        case .grid:
+            switch style {
+            case .character:
+                backgroundColor = isHighlighted ? .gridHighlightedKey : .gridCharacterKey
+            case .modifier:
+                backgroundColor = isHighlighted ? .gridHighlightedKey : .gridModifierKey
+            case .prominent:
+                backgroundColor = isHighlighted ? .gridHighlightedKey : .systemBlue
+            }
+            layer.borderColor = UIColor.gridHairline.resolvedColor(with: traitCollection).cgColor
         }
         let foreground: UIColor = style == .prominent && !isHighlighted ? .white : .label
         label.textColor = foreground
@@ -124,5 +171,21 @@ extension UIColor {
         traits.userInterfaceStyle == .dark
             ? UIColor(white: 0.27, alpha: 1)
             : UIColor(red: 0.67, green: 0.69, blue: 0.73, alpha: 1)
+    }
+
+    static let gridCharacterKey = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.19, alpha: 1) : UIColor(white: 1, alpha: 0.92)
+    }
+
+    static let gridModifierKey = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 0.92)
+    }
+
+    static let gridHighlightedKey = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.30, alpha: 1) : UIColor(white: 0.82, alpha: 1)
+    }
+
+    static let gridHairline = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.07) : UIColor(white: 0, alpha: 0.08)
     }
 }

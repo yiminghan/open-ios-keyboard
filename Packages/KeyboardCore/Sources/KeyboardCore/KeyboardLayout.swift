@@ -17,18 +17,42 @@ public struct KeyPlacement: Hashable, Sendable {
     }
 }
 
+public struct SymbolGrid: Hashable, Sendable {
+    /// Grid area occupied by the scrollable symbol pad.
+    public var frame: CGRect
+    public var columns: Int
+    public var symbols: [String]
+
+    public init(frame: CGRect, columns: Int, symbols: [String]) {
+        self.frame = frame
+        self.columns = columns
+        self.symbols = symbols
+    }
+}
+
 public struct KeyboardLayout: Hashable, Sendable {
+    public enum Style: Hashable, Sendable {
+        /// Rounded keycaps with spacing and shadows (e.g. QWERTY).
+        case standard
+        /// Seamless flat grid with subtle hairline dividers (e.g. 9-key pad).
+        case grid
+    }
+
     public var columns: Double
     /// Sets the keyboard height in standard key rows.
     public var rows: Double
     public var keys: [KeyPlacement]
+    public var style: Style
     /// Reserved grid space for alternatives. A missing frame hides them.
     public var alternativesFrame: CGRect?
+    /// Reserved grid space for a scrollable symbol pad.
+    public var symbolGrid: SymbolGrid?
 
-    public init(columns: Double, rows: Double, keys: [KeyPlacement]) {
+    public init(columns: Double, rows: Double, keys: [KeyPlacement], style: Style = .standard) {
         self.columns = columns
         self.rows = rows
         self.keys = keys
+        self.style = style
     }
 
     /// Underfilled fixed-width rows are centered, with edge keys receiving margin touches.
@@ -67,8 +91,10 @@ public struct KeyboardLayout: Hashable, Sendable {
 
     /// Lets views restyle keys in place while touches are active.
     public func hasSameStructure(as other: KeyboardLayout) -> Bool {
-        columns == other.columns && rows == other.rows && keys.count == other.keys.count
+        columns == other.columns && rows == other.rows && style == other.style
+            && keys.count == other.keys.count
             && alternativesFrame == other.alternativesFrame
+            && symbolGrid == other.symbolGrid
             && zip(keys, other.keys).allSatisfy {
                 $0.key.action == $1.key.action && $0.frame == $1.frame && $0.touchFrame == $1.touchFrame
             }
