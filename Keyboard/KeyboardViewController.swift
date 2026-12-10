@@ -128,11 +128,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private var barHeight: CGFloat {
-        isCompactHeight ? 36 : 44
+        isCompactHeight ? 34 : 38
     }
 
     private var rowHeight: CGFloat {
-        isCompactHeight ? 40 : 54
+        isCompactHeight ? 42 : 56
     }
 
     private var contextBefore: String {

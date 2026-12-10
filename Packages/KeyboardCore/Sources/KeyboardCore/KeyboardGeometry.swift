@@ -8,18 +8,21 @@ public struct KeyFrame: Equatable, Sendable {
 
 public enum KeyboardGeometry {
     /// Returns frames in layout order, in points.
+    /// `keySpacing` is the gap between adjacent keys; `edgeInsets` is the outer margin around the grid.
     public static func frames(
         for layout: KeyboardLayout,
         in size: CGSize,
-        keySpacing: CGSize
+        keySpacing: CGSize,
+        edgeInsets: CGSize = .zero
     ) -> [KeyFrame] {
-        guard let scale = scale(for: layout, in: size) else { return [] }
+        guard let metrics = GridMetrics(layout: layout, size: size, keySpacing: keySpacing, edgeInsets: edgeInsets) else {
+            return []
+        }
         return layout.keys.map { placement in
             KeyFrame(
                 key: placement.key,
-                touchFrame: placement.touchFrame.applying(scale),
-                visualFrame: placement.frame.applying(scale)
-                    .insetBy(dx: keySpacing.width / 2, dy: keySpacing.height / 2)
+                touchFrame: metrics.touchRect(for: placement.touchFrame),
+                visualFrame: metrics.visualRect(for: placement.frame)
             )
         }
     }
@@ -27,27 +30,75 @@ public enum KeyboardGeometry {
     public static func alternativesFrame(
         for layout: KeyboardLayout,
         in size: CGSize,
-        keySpacing: CGSize
+        keySpacing: CGSize,
+        edgeInsets: CGSize = .zero
     ) -> CGRect? {
-        guard let frame = layout.alternativesFrame, let scale = scale(for: layout, in: size) else { return nil }
-        return frame.applying(scale).insetBy(dx: keySpacing.width / 2, dy: keySpacing.height / 2)
+        guard let frame = layout.alternativesFrame,
+              let metrics = GridMetrics(layout: layout, size: size, keySpacing: keySpacing, edgeInsets: edgeInsets)
+        else { return nil }
+        return metrics.visualRect(for: frame)
     }
 
     public static func symbolGridFrame(
         for layout: KeyboardLayout,
         in size: CGSize,
-        keySpacing: CGSize
+        keySpacing: CGSize,
+        edgeInsets: CGSize = .zero
     ) -> CGRect? {
-        guard let frame = layout.symbolGrid?.frame, let scale = scale(for: layout, in: size) else { return nil }
-        return frame.applying(scale).insetBy(dx: keySpacing.width / 2, dy: keySpacing.height / 2)
+        guard let frame = layout.symbolGrid?.frame,
+              let metrics = GridMetrics(layout: layout, size: size, keySpacing: keySpacing, edgeInsets: edgeInsets)
+        else { return nil }
+        return metrics.visualRect(for: frame)
     }
 
-    private static func scale(for layout: KeyboardLayout, in size: CGSize) -> CGAffineTransform? {
-        guard layout.columns > 0, layout.rows > 0, size.width > 0, size.height > 0 else { return nil }
-        return CGAffineTransform(
-            scaleX: size.width / CGFloat(layout.columns),
-            y: size.height / CGFloat(layout.rows)
-        )
+    private struct GridMetrics {
+        let size: CGSize
+        let columns: CGFloat
+        let rows: CGFloat
+        let keySpacing: CGSize
+        let edgeInsets: CGSize
+        let unitWidth: CGFloat
+        let unitHeight: CGFloat
+
+        init?(layout: KeyboardLayout, size: CGSize, keySpacing: CGSize, edgeInsets: CGSize) {
+            guard layout.columns > 0, layout.rows > 0, size.width > 0, size.height > 0 else { return nil }
+            self.size = size
+            self.columns = CGFloat(layout.columns)
+            self.rows = CGFloat(layout.rows)
+            self.keySpacing = keySpacing
+            self.edgeInsets = edgeInsets
+            self.unitWidth = (size.width - 2 * edgeInsets.width + keySpacing.width) / self.columns
+            self.unitHeight = (size.height - 2 * edgeInsets.height + keySpacing.height) / self.rows
+        }
+
+        func visualRect(for frame: CGRect) -> CGRect {
+            CGRect(
+                x: edgeInsets.width + frame.minX * unitWidth,
+                y: edgeInsets.height + frame.minY * unitHeight,
+                width: max(0, frame.width * unitWidth - keySpacing.width),
+                height: max(0, frame.height * unitHeight - keySpacing.height)
+            )
+        }
+
+        func touchRect(for frame: CGRect) -> CGRect {
+            let minX = touchX(for: frame.minX)
+            let maxX = touchX(for: frame.maxX)
+            let minY = touchY(for: frame.minY)
+            let maxY = touchY(for: frame.maxY)
+            return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+        }
+
+        private func touchX(for column: CGFloat) -> CGFloat {
+            if column <= 0 { return 0 }
+            if column >= columns { return size.width }
+            return min(max(edgeInsets.width + column * unitWidth - keySpacing.width / 2, 0), size.width)
+        }
+
+        private func touchY(for row: CGFloat) -> CGFloat {
+            if row <= 0 { return 0 }
+            if row >= rows { return size.height }
+            return min(max(edgeInsets.height + row * unitHeight - keySpacing.height / 2, 0), size.height)
+        }
     }
 
     /// Weights in 0...1 bias character hits near edges. Key centers and modifier hits stay fixed.

@@ -61,6 +61,8 @@ final class KeyView: UIView {
         }
     }
 
+    private static let keycapCornerRadius: CGFloat = 4
+
     private let label = UILabel()
     private let secondaryLabel = UILabel()
     private let imageView = UIImageView()
@@ -71,12 +73,8 @@ final class KeyView: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
 
-        layer.cornerRadius = 5
+        layer.cornerRadius = Self.keycapCornerRadius
         layer.cornerCurve = .continuous
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.3
-        layer.shadowRadius = 0
-        layer.shadowOffset = CGSize(width: 0, height: 1)
 
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
@@ -124,20 +122,14 @@ final class KeyView: UIView {
             topDivider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hairline)
             leadingDivider.frame = CGRect(x: 0, y: topInset, width: hairline, height: max(0, bounds.height - topInset))
         }
-        layer.shadowPath = appearance == .keycap
-            ? UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
-            : nil
     }
 
     private func updateAppearance() {
         switch appearance {
         case .keycap:
-            layer.cornerRadius = 5
-            layer.shadowOpacity = 0.3
+            layer.cornerRadius = Self.keycapCornerRadius
         case .grid:
             layer.cornerRadius = 0
-            layer.shadowOpacity = 0
-            layer.shadowPath = nil
         }
         updateColors()
         setNeedsLayout()
