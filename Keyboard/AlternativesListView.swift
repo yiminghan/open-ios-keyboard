@@ -66,9 +66,6 @@ final class AlternativesListView: UIView {
             stackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.updateBorderColor()
-        }
         updateAppearance()
     }
 
@@ -94,20 +91,11 @@ final class AlternativesListView: UIView {
         case .keycap:
             backgroundColor = .modifierKey
             layer.cornerRadius = 5
-            layer.borderWidth = 0
         case .grid:
             backgroundColor = .gridModifierKey
             layer.cornerRadius = 0
-            layer.borderWidth = 0.5
         }
-        updateBorderColor()
         reload()
-    }
-
-    private func updateBorderColor() {
-        layer.borderColor = appearance == .grid
-            ? UIColor.gridHairline.resolvedColor(with: traitCollection).cgColor
-            : nil
     }
 
     private func updateRowHeights() {
@@ -121,8 +109,9 @@ final class AlternativesListView: UIView {
         stackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
         rowHeightConstraints = []
         let height = rowHeight
-        for alternative in alternatives {
-            let button = makeButton(for: alternative)
+        for (index, alternative) in alternatives.enumerated() {
+            let showsDivider = index < alternatives.count - 1 || alternatives.count < visibleRowCount
+            let button = makeButton(for: alternative, showsDivider: showsDivider)
             let heightConstraint = button.heightAnchor.constraint(equalToConstant: height)
             heightConstraint.isActive = true
             rowHeightConstraints.append(heightConstraint)
@@ -131,10 +120,14 @@ final class AlternativesListView: UIView {
         scrollView.contentOffset = .zero
     }
 
-    private func makeButton(for alternative: Candidate) -> UIButton {
-        let button = AlternativeButton(appearance: appearance, primaryAction: UIAction { [weak self] _ in
-            self?.onSelect?(alternative)
-        })
+    private func makeButton(for alternative: Candidate, showsDivider: Bool) -> UIButton {
+        let button = AlternativeButton(
+            appearance: appearance,
+            showsDivider: showsDivider,
+            primaryAction: UIAction { [weak self] _ in
+                self?.onSelect?(alternative)
+            }
+        )
         button.setTitle(alternative.text, for: .normal)
         button.setTitleColor(.label, for: .normal)
         button.setTitleColor(.secondaryLabel, for: .highlighted)
@@ -148,16 +141,21 @@ final class AlternativesListView: UIView {
 
 private final class AlternativeButton: UIButton {
     private let appearance: AlternativesListView.Appearance
+    private let showsDivider: Bool
     private let divider = UIView()
 
-    init(appearance: AlternativesListView.Appearance, primaryAction: UIAction) {
+    init(appearance: AlternativesListView.Appearance, showsDivider: Bool, primaryAction: UIAction) {
         self.appearance = appearance
+        self.showsDivider = showsDivider
         super.init(frame: .zero)
         addAction(primaryAction, for: .primaryActionTriggered)
-        if appearance == .grid {
+        if appearance == .grid, showsDivider {
             divider.backgroundColor = .gridHairline
             divider.isUserInteractionEnabled = false
             addSubview(divider)
+            registerForTraitChanges([UITraitDisplayScale.self]) { (self: Self, _) in
+                self.setNeedsLayout()
+            }
         }
     }
 
@@ -168,8 +166,9 @@ private final class AlternativeButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if appearance == .grid {
-            divider.frame = CGRect(x: 0, y: bounds.height - 0.5, width: bounds.width, height: 0.5)
+        if appearance == .grid, showsDivider {
+            let hairline = 1 / max(traitCollection.displayScale, 1)
+            divider.frame = CGRect(x: 0, y: bounds.height - hairline, width: bounds.width, height: hairline)
         }
     }
 

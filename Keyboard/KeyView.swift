@@ -47,9 +47,25 @@ final class KeyView: UIView {
         didSet { updateColors() }
     }
 
+    var showsTopDivider = false {
+        didSet {
+            guard showsTopDivider != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
+
+    var showsLeadingDivider = false {
+        didSet {
+            guard showsLeadingDivider != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
+
     private let label = UILabel()
     private let secondaryLabel = UILabel()
     private let imageView = UIImageView()
+    private let topDivider = UIView()
+    private let leadingDivider = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -68,11 +84,17 @@ final class KeyView: UIView {
         imageView.contentMode = .center
         secondaryLabel.textAlignment = .center
         secondaryLabel.font = .systemFont(ofSize: 11)
+        topDivider.backgroundColor = .gridHairline
+        topDivider.isUserInteractionEnabled = false
+        leadingDivider.backgroundColor = .gridHairline
+        leadingDivider.isUserInteractionEnabled = false
         addSubview(label)
         addSubview(secondaryLabel)
         addSubview(imageView)
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.updateColors()
+        addSubview(topDivider)
+        addSubview(leadingDivider)
+        registerForTraitChanges([UITraitDisplayScale.self]) { (self: Self, _) in
+            self.setNeedsLayout()
         }
         updateAppearance()
     }
@@ -93,6 +115,15 @@ final class KeyView: UIView {
                 .inset(by: UIEdgeInsets(top: secondaryHeight, left: 0, bottom: 2, right: 0))
         }
         imageView.frame = bounds
+        let hairline = 1 / max(traitCollection.displayScale, 1)
+        let isGrid = appearance == .grid
+        topDivider.isHidden = !isGrid || !showsTopDivider
+        leadingDivider.isHidden = !isGrid || !showsLeadingDivider
+        if isGrid {
+            let topInset = showsTopDivider ? hairline : 0
+            topDivider.frame = CGRect(x: 0, y: 0, width: bounds.width, height: hairline)
+            leadingDivider.frame = CGRect(x: 0, y: topInset, width: hairline, height: max(0, bounds.height - topInset))
+        }
         layer.shadowPath = appearance == .keycap
             ? UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
             : nil
@@ -103,12 +134,10 @@ final class KeyView: UIView {
         case .keycap:
             layer.cornerRadius = 5
             layer.shadowOpacity = 0.3
-            layer.borderWidth = 0
         case .grid:
             layer.cornerRadius = 0
             layer.shadowOpacity = 0
             layer.shadowPath = nil
-            layer.borderWidth = 0.5
         }
         updateColors()
         setNeedsLayout()
@@ -140,7 +169,6 @@ final class KeyView: UIView {
             case .prominent:
                 backgroundColor = isHighlighted ? .characterKey : .systemBlue
             }
-            layer.borderColor = nil
         case .grid:
             switch style {
             case .character:
@@ -150,7 +178,6 @@ final class KeyView: UIView {
             case .prominent:
                 backgroundColor = isHighlighted ? .gridHighlightedKey : .systemBlue
             }
-            layer.borderColor = UIColor.gridHairline.resolvedColor(with: traitCollection).cgColor
         }
         let foreground: UIColor = style == .prominent && !isHighlighted ? .white : .label
         label.textColor = foreground
@@ -174,18 +201,18 @@ extension UIColor {
     }
 
     static let gridCharacterKey = UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 0.19, alpha: 1) : UIColor(white: 1, alpha: 0.92)
+        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.12) : UIColor(white: 1, alpha: 0.78)
     }
 
     static let gridModifierKey = UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 0.13, alpha: 1) : UIColor(white: 0.92, alpha: 0.92)
+        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.04) : UIColor(white: 0, alpha: 0.05)
     }
 
     static let gridHighlightedKey = UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 0.30, alpha: 1) : UIColor(white: 0.82, alpha: 1)
+        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.25) : UIColor(white: 0, alpha: 0.14)
     }
 
     static let gridHairline = UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.07) : UIColor(white: 0, alpha: 0.08)
+        traits.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.09) : UIColor(white: 0, alpha: 0.08)
     }
 }
