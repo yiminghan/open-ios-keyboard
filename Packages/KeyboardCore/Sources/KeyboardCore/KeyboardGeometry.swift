@@ -33,6 +33,15 @@ public enum KeyboardGeometry {
         return frame.applying(scale).insetBy(dx: keySpacing.width / 2, dy: keySpacing.height / 2)
     }
 
+    public static func symbolGridFrame(
+        for layout: KeyboardLayout,
+        in size: CGSize,
+        keySpacing: CGSize
+    ) -> CGRect? {
+        guard let frame = layout.symbolGrid?.frame, let scale = scale(for: layout, in: size) else { return nil }
+        return frame.applying(scale).insetBy(dx: keySpacing.width / 2, dy: keySpacing.height / 2)
+    }
+
     private static func scale(for layout: KeyboardLayout, in size: CGSize) -> CGAffineTransform? {
         guard layout.columns > 0, layout.rows > 0, size.width > 0, size.height > 0 else { return nil }
         return CGAffineTransform(

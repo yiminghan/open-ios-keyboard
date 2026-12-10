@@ -235,17 +235,24 @@ private final class SessionPadTypist {
 
 @Test func punctuationKeysCommitAnyCompositionThenTypeChinesePunctuation() throws {
     let typist = SessionPadTypist()
-    #expect(typist.key(.character("，")) != nil)
-    #expect(typist.key(.character("。")) != nil)
-    typist.press(.character("，"))
+    typist.press(.custom(PinyinNineKeyInputMethod.punctuationKey))
+    #expect(typist.candidates.prefix(4) == ["，", "。", "？", "！"])
+    try typist.pick("，")
     #expect(typist.host.text == "，")
 
     typist.type("nihaoshijie")
-    #expect(typist.key(.character("。")) == nil)
-    typist.press(.page(.symbols))
+    typist.press(.custom(PinyinNineKeyInputMethod.punctuationKey))
     #expect(typist.host.text == "，你好世界")
-    typist.press(.character("！"), .page(.letters))
+    #expect(typist.candidates.prefix(4) == ["，", "。", "？", "！"])
+    try typist.pick("！")
     #expect(typist.host.text == "，你好世界！")
+
+    typist.press(.page(.symbols))
+    #expect(typist.state.layout.symbolGrid?.symbols.prefix(3) == ["$", "&", "@"])
+    #expect(typist.alternatives.isEmpty)
+    #expect(typist.state.layout.alternativesFrame == nil)
+    typist.press(.character("？"), .page(.letters))
+    #expect(typist.host.text == "，你好世界！？")
 }
 
 @Test func theOneKeyOffersPunctuationUntilAnotherKeyIsPressed() throws {
@@ -284,6 +291,7 @@ private let size = CGSize(width: 390, height: 216)
 private func keysAndAlternativesTileTheKeyboard(_ layout: KeyboardLayout) -> Bool {
     var frames = layout.keys.map(\.touchFrame)
     if let alternatives = layout.alternativesFrame { frames.append(alternatives) }
+    if let symbolGrid = layout.symbolGrid { frames.append(symbolGrid.frame) }
     let bounds = CGRect(x: 0, y: 0, width: layout.columns, height: layout.rows)
     let area = frames.reduce(0) { $0 + $1.width * $1.height }
     let overlaps = frames.indices.contains { i in
@@ -297,24 +305,36 @@ private func keysAndAlternativesTileTheKeyboard(_ layout: KeyboardLayout) -> Boo
 @Test func thePadHasThreeEqualDigitColumnsWithFunctionKeysAround() throws {
     let typist = SessionPadTypist()
     let layout = typist.state.layout
+    #expect(layout.columns == 5)
     #expect(layout.rows == 4)
+    #expect(layout.style == .grid)
     #expect(keysAndAlternativesTileTheKeyboard(layout))
 
     let five = try #require(typist.key(.character("5")))
-    #expect(five.label == .text("JKL"))
-    #expect(five.secondaryLabel == "5")
-    #expect(typist.key(.character("9"))?.label == .text("WXYZ"))
-    #expect(typist.key(.character("1"))?.secondaryLabel == "1")
-    for action in [KeyAction.backspace, .space, .return, .page(.numbers), .page(.symbols)] {
+    #expect(five.label == .text("jkl"))
+    #expect(typist.key(.character("9"))?.label == .text("wxyz"))
+    #expect(typist.key(.character("1"))?.label == .text("'词"))
+    for action in [KeyAction.backspace, .space, .return, .page(.numbers), .page(.letters), .page(.symbols)] {
         #expect(typist.key(action) != nil)
     }
     #expect(typist.key(.space)?.label == .text("空格"))
-    #expect(typist.key(.return)?.label == .text("换行"))
+    #expect(typist.key(.return)?.label == .symbol("return.left"))
     #expect(typist.key(.nextInputMode) == nil)
     #expect(typist.key(.globe) == nil)
 
+    let numbers = try #require(layout.keys.first { $0.key.action == .page(.numbers) })
+    let letters = try #require(layout.keys.first { $0.key.action == .page(.letters) })
+    let symbols = try #require(layout.keys.first { $0.key.action == .page(.symbols) })
+    #expect(numbers.frame == CGRect(x: 0, y: 0, width: 1, height: 1))
+    #expect(letters.frame == CGRect(x: 0, y: 1, width: 1, height: 1))
+    #expect(symbols.frame == CGRect(x: 0, y: 2, width: 1, height: 1))
+    #expect(letters.key.style == .character)
+    #expect(numbers.key.style == .modifier)
+    #expect(symbols.key.style == .modifier)
+
     let frames = KeyboardGeometry.frames(for: layout, in: size, keySpacing: .zero)
-    let digits = frames.filter { $0.key.secondaryLabel != nil }
+    let digitActions = Set((1...9).map { KeyAction.character(String($0)) })
+    let digits = frames.filter { digitActions.contains($0.key.action) }
     #expect(digits.count == 9)
     #expect(Set(digits.map(\.touchFrame.width)).count == 1)
     #expect(Set(digits.map(\.touchFrame.height)).count == 1)
@@ -328,36 +348,39 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
     for page in [KeyboardPage.numbers, .symbols, .letters] {
         typist.press(.page(page))
         #expect(keysAndAlternativesTileTheKeyboard(typist.state.layout))
-    }
-    #expect((typist.key(.nextInputMode) != nil) == hasSwitch)
-    #expect((typist.key(.globe) != nil) == showsGlobe)
-    if hasSwitch {
-        #expect(typist.key(.nextInputMode)?.label == .text("EN"))
+        #expect((typist.key(.nextInputMode) != nil) == hasSwitch)
+        #expect((typist.key(.globe) != nil) == showsGlobe)
+        if hasSwitch {
+            #expect(typist.key(.nextInputMode)?.label == .text("EN"))
+        }
     }
     typist.type("ni")
     #expect(keysAndAlternativesTileTheKeyboard(typist.state.layout))
 }
 
-@Test func composingReplacesPunctuationWithAlternativesAndKeepsDigitFrames() throws {
+@Test func composingReplacesLeftNavigationWithAlternativesAndKeepsDigitFrames() throws {
     let typist = SessionPadTypist()
     let idle = typist.state.layout
     #expect(idle.alternativesFrame == nil)
     #expect(KeyboardGeometry.alternativesFrame(for: idle, in: size, keySpacing: .zero) == nil)
+    #expect(typist.key(.page(.numbers)) != nil)
+    #expect(typist.key(.page(.letters)) != nil)
+    #expect(typist.key(.page(.symbols)) != nil)
 
     typist.type("ni")
     let composing = typist.state.layout
     let column = try #require(composing.alternativesFrame)
-    #expect(column.minX == 0 && column.minY == 0 && column.height == 3)
+    #expect(column == CGRect(x: 0, y: 0, width: 1, height: 4))
     #expect(keysAndAlternativesTileTheKeyboard(composing))
     #expect(!composing.hasSameStructure(as: idle))
-    #expect(typist.key(.character("，")) == nil)
+    #expect(typist.key(.page(.numbers)) == nil)
+    #expect(typist.key(.page(.letters)) == nil)
+    #expect(typist.key(.page(.symbols)) == nil)
     #expect(typist.key(.custom(PinyinNineKeyInputMethod.clearKey)) != nil)
     #expect(typist.key(.return)?.label == .text("确认"))
-    #expect(typist.key(.character("1"))?.label == .text("分词"))
-    let frame = try #require(KeyboardGeometry.alternativesFrame(
-        for: composing, in: size, keySpacing: CGSize(width: 6, height: 10)
-    ))
-    #expect(frame == CGRect(x: 3, y: 5, width: 52.5, height: 152))
+    #expect(typist.key(.character("1"))?.label == .text("'词"))
+    let frame = try #require(KeyboardGeometry.alternativesFrame(for: composing, in: size, keySpacing: .zero))
+    #expect(frame == CGRect(x: 0, y: 0, width: 78, height: 216))
 
     let digit = { (layout: KeyboardLayout) in layout.keys.first { $0.key.action == .character("5") }?.frame }
     #expect(digit(idle) == digit(composing))
@@ -392,11 +415,11 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
 
 @Test func movingTheCursorClearsCompositionAfterTheHostCommitsMarkedText() throws {
     let typist = SessionPadTypist()
-    typist.press(.character("，"))
+    typist.press(.character("、"))
     typist.type("nihao")
     #expect(typist.state.composition != nil)
 
-    let textCommittedByHost = "，ni'hao"
+    let textCommittedByHost = "、ni'hao"
     typist.host.text = textCommittedByHost
     typist.host.markedText = ""
     #expect(typist.session.contextDidChange("") == [])
