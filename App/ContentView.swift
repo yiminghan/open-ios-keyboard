@@ -9,12 +9,21 @@ struct ContentView: View {
     private var autoCapitalize = false
     @AppStorage(KeyboardSettings.Key.skipAllAutoCapitalization, store: sharedDefaults)
     private var skipAllAutoCapitalization = false
+    @AppStorage(KeyboardSettings.Key.keyboardAlignment, store: sharedDefaults)
+    private var keyboardAlignmentRawValue = KeyboardAlignment.full.rawValue
     @State private var text = ""
 
     private var autoCapitalizeBinding: Binding<Bool> {
         Binding(
             get: { autoCapitalize && !skipAllAutoCapitalization },
             set: { autoCapitalize = $0 }
+        )
+    }
+
+    private var keyboardAlignmentBinding: Binding<KeyboardAlignment> {
+        Binding(
+            get: { KeyboardAlignment(rawValue: keyboardAlignmentRawValue) ?? .full },
+            set: { keyboardAlignmentRawValue = $0.rawValue }
         )
     }
 
@@ -48,6 +57,21 @@ struct ContentView: View {
                 }
 
                 Section {
+                    Picker("Wide-Screen Layout", selection: keyboardAlignmentBinding) {
+                        Text("Full Width").tag(KeyboardAlignment.full)
+                        Text("Left").tag(KeyboardAlignment.left)
+                        Text("Right").tag(KeyboardAlignment.right)
+                    }
+                } header: {
+                    Text("One-Handed Mode")
+                } footer: {
+                    Text(
+                        "Shift the keyboard to the left or right on wide screens so it stays within one-hand reach. "
+                            + "You can also switch directly from the keyboard."
+                    )
+                }
+
+                Section {
                     TextField("Type here", text: $text, axis: .vertical)
                         .lineLimit(3...8)
                 } header: {
@@ -75,6 +99,7 @@ struct ContentView: View {
             .navigationTitle("OpenKeyboard")
             .onChange(of: autoCapitalize) { notifySettingsChanged() }
             .onChange(of: skipAllAutoCapitalization) { notifySettingsChanged() }
+            .onChange(of: keyboardAlignmentRawValue) { notifySettingsChanged() }
         }
     }
 
