@@ -80,15 +80,15 @@ final class SuggestionBar: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         placeholderLabel.frame = bounds
-        promptButton.frame = bounds.insetBy(dx: 3, dy: 4)
+        promptButton.frame = bounds.insetBy(dx: 3, dy: 3)
         let slotWidth = bounds.width / CGFloat(Self.slotCount)
         for (index, button) in buttons.enumerated() {
             button.frame = CGRect(x: CGFloat(index) * slotWidth, y: 0, width: slotWidth, height: bounds.height)
-                .insetBy(dx: 3, dy: 4)
+                .insetBy(dx: 3, dy: 3)
         }
         for (index, divider) in dividers.enumerated() {
             divider.frame = CGRect(x: CGFloat(index + 1) * slotWidth, y: 0, width: 1, height: bounds.height)
-                .insetBy(dx: 0, dy: 11)
+                .insetBy(dx: 0, dy: 9)
         }
     }
 

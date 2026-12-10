@@ -36,7 +36,8 @@ final class KeyboardView: UIView {
         var firesOnRelease: Bool
     }
 
-    private static let standardKeySpacing = CGSize(width: 6, height: 11)
+    private static let standardKeySpacing = CGSize(width: 1, height: 1)
+    private static let standardEdgeInsets = CGSize(width: 1, height: 0)
     private static let gridTopCornerRadius: CGFloat = 14
     private static let gridBottomCornerRadius: CGFloat = 22
     private static let repeatDelay: TimeInterval = 0.5
@@ -53,6 +54,10 @@ final class KeyboardView: UIView {
 
     private var keySpacing: CGSize {
         layout.style == .grid ? .zero : Self.standardKeySpacing
+    }
+
+    private var keyEdgeInsets: CGSize {
+        layout.style == .grid ? .zero : Self.standardEdgeInsets
     }
 
     override init(frame: CGRect) {
@@ -154,7 +159,8 @@ final class KeyboardView: UIView {
         contentView.frame = bounds
 
         let spacing = keySpacing
-        keyFrames = KeyboardGeometry.frames(for: layout, in: bounds.size, keySpacing: spacing)
+        let edgeInsets = keyEdgeInsets
+        keyFrames = KeyboardGeometry.frames(for: layout, in: bounds.size, keySpacing: spacing, edgeInsets: edgeInsets)
         for (frame, view) in zip(keyFrames, keyViews) {
             view.frame = isGrid ? pixelSnapped(frame.visualFrame) : frame.visualFrame
         }
@@ -164,7 +170,12 @@ final class KeyboardView: UIView {
         } else {
             globeButton.isHidden = true
         }
-        if let frame = KeyboardGeometry.alternativesFrame(for: layout, in: bounds.size, keySpacing: spacing) {
+        if let frame = KeyboardGeometry.alternativesFrame(
+            for: layout,
+            in: bounds.size,
+            keySpacing: spacing,
+            edgeInsets: edgeInsets
+        ) {
             alternativesView.visibleRowCount = max(1, Int(layout.alternativesFrame?.height ?? 4))
             alternativesView.frame = isGrid ? pixelSnapped(frame) : frame
             alternativesView.isHidden = false
@@ -172,7 +183,12 @@ final class KeyboardView: UIView {
             alternativesView.isHidden = true
         }
         if let symbolGrid = layout.symbolGrid,
-           let frame = KeyboardGeometry.symbolGridFrame(for: layout, in: bounds.size, keySpacing: spacing) {
+           let frame = KeyboardGeometry.symbolGridFrame(
+               for: layout,
+               in: bounds.size,
+               keySpacing: spacing,
+               edgeInsets: edgeInsets
+           ) {
             symbolGridView.columnCount = symbolGrid.columns
             symbolGridView.visibleRowCount = max(1, Int(symbolGrid.frame.height))
             symbolGridView.showsLeadingDivider = isGrid && symbolGrid.frame.minX > 0

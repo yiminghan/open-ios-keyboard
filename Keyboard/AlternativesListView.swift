@@ -90,7 +90,7 @@ final class AlternativesListView: UIView {
         switch appearance {
         case .keycap:
             backgroundColor = .modifierKey
-            layer.cornerRadius = 5
+            layer.cornerRadius = 4
         case .grid:
             backgroundColor = .gridModifierKey
             layer.cornerRadius = 0

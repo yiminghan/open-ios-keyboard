@@ -2,14 +2,21 @@ import CoreGraphics
 import Testing
 @testable import KeyboardCore
 
-private let size = CGSize(width: 400, height: 216)
-private let spacing = CGSize(width: 6, height: 10)
+// Chosen so unitWidth = (396 + 4) / 10 = 40 and unitHeight = (208 + 8) / 4 = 54,
+// placing every key touch boundary on an even integer for exact 2x2 area sampling.
+private let size = CGSize(width: 396, height: 208)
+private let spacing = CGSize(width: 4, height: 8)
 
-private func frames(_ page: KeyboardPage, showsGlobe: Bool = false, in size: CGSize = size) -> [KeyFrame] {
+private func frames(
+    _ page: KeyboardPage,
+    showsGlobe: Bool = false,
+    in size: CGSize = size,
+    edgeInsets: CGSize = .zero
+) -> [KeyFrame] {
     var method = LatinInputMethod(layout: .englishQWERTY)
     method.traits.showsGlobeKey = showsGlobe
     _ = method.press(.page(page), contextBefore: "", at: 0)
-    return KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing)
+    return KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing, edgeInsets: edgeInsets)
 }
 
 private func isTiled(by frames: [KeyFrame]) -> Bool {
@@ -32,12 +39,43 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
     let frames = frames(.letters)
     let a = try #require(frames.first { $0.key.action == .character("a") })
     let l = try #require(frames.first { $0.key.action == .character("l") })
-    let keyWidth = size.width / 10
-    let expectedVisualInset = keyWidth / 2 + spacing.width / 2
+    let unitWidth = (size.width + spacing.width) / 10
+    let expectedVisualInset = unitWidth / 2
     #expect(a.touchFrame.minX == 0)
     #expect(l.touchFrame.maxX == size.width)
     #expect(a.visualFrame.minX == expectedVisualInset)
     #expect(l.visualFrame.maxX == size.width - expectedVisualInset)
+}
+
+@Test func keysFillOuterEdgesWithUniformSizeAndExactSpacing() throws {
+    let flushFrames = frames(.letters)
+    let q = try #require(flushFrames.first { $0.key.action == .character("q") })
+    let w = try #require(flushFrames.first { $0.key.action == .character("w") })
+    let p = try #require(flushFrames.first { $0.key.action == .character("p") })
+    let space = try #require(flushFrames.first { $0.key.action == .space })
+    let a = try #require(flushFrames.first { $0.key.action == .character("a") })
+
+    #expect(q.visualFrame.minX == 0)
+    #expect(q.visualFrame.minY == 0)
+    #expect(p.visualFrame.maxX == size.width)
+    #expect(space.visualFrame.maxY == size.height)
+    #expect(q.visualFrame.size == w.visualFrame.size)
+    #expect(q.visualFrame.size == p.visualFrame.size)
+    #expect(w.visualFrame.minX - q.visualFrame.maxX == spacing.width)
+    #expect(a.visualFrame.minY - q.visualFrame.maxY == spacing.height)
+    #expect(q.touchFrame.maxX == (q.visualFrame.maxX + w.visualFrame.minX) / 2)
+    #expect(w.touchFrame.midX == w.visualFrame.midX)
+
+    let inset = CGSize(width: 3, height: 2)
+    let insetFrames = frames(.letters, edgeInsets: inset)
+    let insetQ = try #require(insetFrames.first { $0.key.action == .character("q") })
+    let insetP = try #require(insetFrames.first { $0.key.action == .character("p") })
+    let insetSpace = try #require(insetFrames.first { $0.key.action == .space })
+    #expect(insetQ.visualFrame.minX == inset.width)
+    #expect(insetQ.visualFrame.minY == inset.height)
+    #expect(abs(insetP.visualFrame.maxX - (size.width - inset.width)) < 0.001)
+    #expect(abs(insetSpace.visualFrame.maxY - (size.height - inset.height)) < 0.001)
+    #expect(isTiled(by: insetFrames))
 }
 
 @Test func spaceFillsTheBottomRow() throws {
@@ -53,7 +91,7 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
     var frames = KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing)
     let switchKey = try #require(frames.first { $0.key.action == .nextInputMode })
     #expect(switchKey.key.label == .text("中"))
-    #expect(switchKey.touchFrame == CGRect(x: 50, y: 162, width: 50, height: 54))
+    #expect(switchKey.touchFrame == CGRect(x: 48, y: 158, width: 50, height: 50))
     #expect(isTiled(by: frames))
 
     method.traits.showsGlobeKey = true
@@ -82,8 +120,15 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
         KeyPlacement(Key(.custom("重输")), column: 7, row: 1),
         KeyPlacement(Key(.return), column: 7, row: 2, height: 2),
     ])
-    let frames = KeyboardGeometry.frames(for: layout, in: size, keySpacing: spacing)
-    #expect(isTiled(by: frames))
+    let gridSize = CGSize(width: 400, height: 216)
+    let gridSpacing = CGSize(width: 6, height: 10)
+    let frames = KeyboardGeometry.frames(
+        for: layout,
+        in: gridSize,
+        keySpacing: gridSpacing,
+        edgeInsets: CGSize(width: gridSpacing.width / 2, height: gridSpacing.height / 2)
+    )
+    #expect(abs(frames.reduce(0) { $0 + $1.touchFrame.width * $1.touchFrame.height } - gridSize.width * gridSize.height) < 0.001)
 
     let five = try #require(frames.first { $0.key.action == .character("5") })
     #expect(five.key.label == .text("JKL"))
