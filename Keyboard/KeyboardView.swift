@@ -14,6 +14,33 @@ final class KeyboardView: UIView {
         }
     }
 
+    var isCompactHeight = false {
+        didSet {
+            guard isCompactHeight != oldValue else { return }
+            updateKeys()
+            setNeedsLayout()
+        }
+    }
+
+    /// Extra horizontal margins added per side when the host container provides less than native side inset.
+    var leftEdgeInset: CGFloat = 0 {
+        didSet {
+            guard abs(leftEdgeInset - oldValue) > 0.01 else { return }
+            setNeedsLayout()
+        }
+    }
+
+    var rightEdgeInset: CGFloat = 0 {
+        didSet {
+            guard abs(rightEdgeInset - oldValue) > 0.01 else { return }
+            setNeedsLayout()
+        }
+    }
+
+    /// Indicates whether each side sits against the outer curved keyboard bezel (false beside a one-handed gutter).
+    var touchesLeftBezel = true
+    var touchesRightBezel = true
+
     var hitTestCharacterWeights: [Character: Double] = [:]
 
     var onKeyPress: ((KeyAction) -> Void)?
@@ -36,44 +63,78 @@ final class KeyboardView: UIView {
         var firesOnRelease: Bool
     }
 
-    private static let standardKeySpacing = CGSize(width: 1, height: 1)
-    private static let standardEdgeInsets = CGSize(width: 1, height: 0)
-    private static let gridTopCornerRadius: CGFloat = 14
-    private static let gridBottomCornerRadius: CGFloat = 22
+    private static let regularKeySpacing = CGSize(width: 6, height: 11)
+    private static let compactKeySpacing = CGSize(width: 6, height: 7)
+    private static let wideKeySpacing = CGSize(width: 10, height: 13)
+    private static let gridCornerRadius: CGFloat = 14
     private static let repeatDelay: TimeInterval = 0.5
     private static let repeatInterval: TimeInterval = 0.1
 
     private let contentView = ContainerView()
+    private let calloutView = KeyCalloutView()
+    private let gridLeftColumnDivider = UIView()
+    private let gridRightColumnDivider = UIView()
     private var keys: [Key] = []
     private var keyViews: [KeyView] = []
     private var keyFrames: [KeyFrame] = []
     private let alternativesView = AlternativesListView()
     private let symbolGridView = SymbolGridView()
     private var trackedTouches: [UITouch: TrackedTouch] = [:]
+    private var activeCalloutTouch: UITouch?
+    private var calloutDismissWorkItem: DispatchWorkItem?
     private var repeatTimer: Timer?
+    private var lastIsWideLayout = false
 
-    private var keySpacing: CGSize {
-        layout.style == .grid ? .zero : Self.standardKeySpacing
+    private var isWideLayout: Bool {
+        !isCompactHeight && bounds.width >= KeyboardGeometry.minimumWideWidth
     }
 
-    private var keyEdgeInsets: CGSize {
-        layout.style == .grid ? .zero : Self.standardEdgeInsets
+    private var topEdgeInset: CGFloat {
+        if isCompactHeight { return 3.5 }
+        return isWideLayout ? 6.5 : 5.5
+    }
+
+    private var keySpacing: CGSize {
+        guard layout.style != .grid else { return .zero }
+        if isCompactHeight { return Self.compactKeySpacing }
+        return isWideLayout ? Self.wideKeySpacing : Self.regularKeySpacing
+    }
+
+    private var keyEdgeInsets: KeyboardEdgeInsets {
+        guard layout.style != .grid else { return .zero }
+        return KeyboardEdgeInsets(top: topEdgeInset, left: leftEdgeInset, bottom: 0, right: rightEdgeInset)
+    }
+
+    private var keycapCornerRadius: CGFloat {
+        if isCompactHeight { return 7 }
+        return isWideLayout ? 12 : 8
     }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
+        clipsToBounds = false
         backgroundColor = .hitTestClear
         alternativesView.isHidden = true
         symbolGridView.isHidden = true
+        calloutView.isHidden = true
+        globeButton.accessibilityLabel = "Next keyboard"
         symbolGridView.onSelect = { [weak self] symbol in
             self?.onKeyPress?(.character(symbol))
         }
         addSubview(contentView)
         contentView.addSubview(alternativesView)
         contentView.addSubview(symbolGridView)
+        for divider in [gridLeftColumnDivider, gridRightColumnDivider] {
+            divider.backgroundColor = .gridHairline
+            divider.isUserInteractionEnabled = false
+            divider.isHidden = true
+            contentView.addSubview(divider)
+        }
         addSubview(globeButton)
-        registerForTraitChanges([UITraitDisplayScale.self]) { (self: Self, _) in
+        addSubview(calloutView)
+        registerForTraitChanges([UITraitDisplayScale.self, UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.updateContainerAppearance()
             self.setNeedsLayout()
         }
     }
@@ -98,86 +159,305 @@ final class KeyboardView: UIView {
         keys = layout.keys.map(\.key)
         let isGrid = layout.style == .grid
         let appearance: KeyView.Appearance = isGrid ? .grid : .keycap
+        let cornerRadius = keycapCornerRadius
+        let wide = isWideLayout
         alternativesView.appearance = isGrid ? .grid : .keycap
         updateContainerAppearance()
         for (placement, view) in zip(layout.keys, keyViews) {
             let key = placement.key
             view.appearance = appearance
-            view.showsLeadingDivider = isGrid && placement.frame.minX > 0
+            view.keycapCornerRadius = cornerRadius
+            // Column 1 and 4 boundaries are drawn as uniform full-height overlays so modifier/pad fills stay symmetrical.
+            let isRailBoundary = isGrid && (placement.frame.minX == 1 || placement.frame.minX == layout.columns - 1)
+            view.showsLeadingDivider = isGrid && placement.frame.minX > 0 && !isRailBoundary
             view.showsTopDivider = isGrid && placement.frame.minY > 0
-            view.content = switch key.label {
-            case .text(let text): .text(text, size: Self.fontSize(for: key.labelSize))
-            case .symbol(let name): .symbol(name)
+
+            let spec = Self.renderedSpec(
+                for: placement,
+                isGrid: isGrid,
+                isCompactHeight: isCompactHeight,
+                isWideLayout: wide
+            )
+            view.content = spec.content
+            view.labelOffsetX = spec.labelOffsetX
+            view.labelOffsetY = spec.labelOffsetY
+            view.symbolOffsetY = spec.symbolOffsetY
+            view.centersByGlyphBounds = spec.centersByGlyphBounds
+            view.highlightedSymbolName = if case .backspace = key.action, case .symbol("delete.left") = key.label {
+                "delete.left.fill"
+            } else {
+                nil
             }
-            view.secondaryText = key.secondaryLabel
+            if key.action == .space && !isGrid {
+                view.secondaryText = nil
+                view.cornerTag = key.secondaryLabel
+            } else {
+                view.secondaryText = key.secondaryLabel
+                view.cornerTag = nil
+            }
             view.style = switch key.style {
             case .character: .character
             case .modifier: .modifier
+            case .active: .active
             case .prominent: .prominent
             }
+            // globeButton handles accessibility for the system input mode key.
+            view.isAccessibilityElement = key.action != .globe
+            view.accessibilityLabel = key.accessibilityLabel ?? Self.accessibilityLabel(for: key)
+            let isSelectedShift: Bool = if case .shift = key.action, case .symbol(let name) = key.label {
+                name == "shift.fill" || name == "capslock.fill"
+            } else {
+                false
+            }
+            view.isSelectedAccessibility = isSelectedShift || key.style == .active
+            let action = key.action
+            view.onAccessibilityActivate = { [weak self] in
+                self?.onKeyPress?(action)
+            }
+        }
+    }
+
+    private struct RenderedSpec {
+        var content: KeyView.Content
+        var labelOffsetX: CGFloat = 0
+        var labelOffsetY: CGFloat = 0
+        var symbolOffsetY: CGFloat = 0
+        var centersByGlyphBounds = false
+    }
+
+    private static let caseSensitivePunctuation: Set<String> = ["-", "(", ")", "@", "[", "]", "{", "}"]
+    private static let baselinePunctuation: Set<String> = [".", ","]
+    private static let colonPunctuation: Set<String> = [":"]
+    private static let semicolonPunctuation: Set<String> = [";"]
+    private static let displayQuotes: [String: String] = ["\"": "”", "'": "’"]
+    private static let offCenterCJKPunctuation: Set<String> = ["、", "；", "：", "，", "。"]
+
+    private static func renderedSpec(
+        for placement: KeyPlacement,
+        isGrid: Bool,
+        isCompactHeight: Bool,
+        isWideLayout: Bool
+    ) -> RenderedSpec {
+        let key = placement.key
+        switch key.label {
+        case .symbol(let name):
+            let pointSize: CGFloat = isCompactHeight ? 17 : (isWideLayout ? 21 : 19)
+            let offsetY: CGFloat = switch name {
+            case "shift", "shift.fill", "capslock.fill": 0.33
+            case "delete.left", "delete.left.fill": 0.5
+            case "return.left": -0.5
+            default: 0
+            }
+            return RenderedSpec(
+                content: .symbol(name, pointSize: pointSize, weight: .regular),
+                symbolOffsetY: offsetY
+            )
+        case .text(let text):
+            if isGrid {
+                let size: CGFloat = switch key.labelSize {
+                case .large: 25
+                case .medium: 22
+                case .small: 16
+                }
+                let centersGlyph = text.count == 1 && offCenterCJKPunctuation.contains(text)
+                return RenderedSpec(
+                    content: .text(text, size: size, weight: .regular),
+                    centersByGlyphBounds: centersGlyph
+                )
+            }
+            if key.action == .space {
+                return RenderedSpec(content: .text(text, size: 15, weight: .regular))
+            }
+            switch key.labelSize {
+            case .large:
+                let isLowercaseLetter = text.count == 1 && (text.first?.isLowercase ?? false)
+                if isLowercaseLetter {
+                    let size: CGFloat = isCompactHeight ? 22 : (isWideLayout ? 27 : 25)
+                    let offset: CGFloat = isCompactHeight ? -1.5 : (isWideLayout ? -2.5 : -2.33)
+                    let offsetX: CGFloat = text == "q" ? 0.75 : 0
+                    return RenderedSpec(
+                        content: .text(text, size: size, weight: .regular),
+                        labelOffsetX: offsetX,
+                        labelOffsetY: offset
+                    )
+                }
+                return Self.renderedNonLowercaseCharacter(
+                    text: text,
+                    isCompactHeight: isCompactHeight,
+                    isWideLayout: isWideLayout
+                )
+            case .medium:
+                return Self.renderedNonLowercaseCharacter(
+                    text: text,
+                    isCompactHeight: isCompactHeight,
+                    isWideLayout: isWideLayout
+                )
+            case .small:
+                if case .page(let target) = key.action {
+                    if target == .symbols {
+                        let size: CGFloat = isCompactHeight ? 12.5 : 13.5
+                        return RenderedSpec(content: .text(text, size: size, weight: .regular), labelOffsetY: -0.5)
+                    }
+                    let width = placement.frame.width
+                    let size: CGFloat
+                    if width <= 1.05 {
+                        size = isCompactHeight ? 13 : 14
+                    } else if width <= 1.35 {
+                        if target == .letters {
+                            size = isCompactHeight ? 14.5 : 16
+                        } else {
+                            size = isCompactHeight ? 16 : 18
+                        }
+                    } else {
+                        size = isCompactHeight ? 16 : 18
+                    }
+                    let offset: CGFloat = width <= 1.05 ? -0.5 : -0.67
+                    return RenderedSpec(content: .text(text, size: size, weight: .regular), labelOffsetY: offset)
+                }
+                if case .nextInputMode = key.action {
+                    let size: CGFloat = isCompactHeight ? 16 : 18
+                    return RenderedSpec(content: .text(text, size: size, weight: .regular))
+                }
+                let size: CGFloat = isCompactHeight ? 15 : 16
+                return RenderedSpec(content: .text(text, size: size, weight: .regular))
+            }
+        }
+    }
+
+    private static func renderedNonLowercaseCharacter(
+        text: String,
+        isCompactHeight: Bool,
+        isWideLayout: Bool
+    ) -> RenderedSpec {
+        if baselinePunctuation.contains(text) {
+            let size: CGFloat = isCompactHeight ? 22 : 26
+            return RenderedSpec(content: .text(text, size: size, weight: .regular), labelOffsetY: 0)
+        }
+        if colonPunctuation.contains(text) {
+            let size: CGFloat = isCompactHeight ? 21 : 25
+            return RenderedSpec(content: .text(text, size: size, weight: .regular), labelOffsetY: -1.0)
+        }
+        if semicolonPunctuation.contains(text) {
+            let size: CGFloat = isCompactHeight ? 20 : 23
+            return RenderedSpec(content: .text(text, size: size, weight: .regular), labelOffsetY: -1.0)
+        }
+        if caseSensitivePunctuation.contains(text) {
+            let size: CGFloat = isCompactHeight ? 20 : (isWideLayout ? 25 : 22)
+            let offset: CGFloat = isCompactHeight ? -0.5 : -1.33
+            return RenderedSpec(
+                content: .text(text, size: size, weight: .regular, caseSensitiveLayout: true),
+                labelOffsetY: offset
+            )
+        }
+        if let displayQuote = displayQuotes[text] {
+            let size: CGFloat = isCompactHeight ? 21 : 23
+            return RenderedSpec(content: .text(displayQuote, size: size, weight: .regular), labelOffsetY: -1.0)
+        }
+        let size: CGFloat = isCompactHeight ? 20 : (isWideLayout ? 25 : 22)
+        let offset: CGFloat = isCompactHeight ? -0.5 : (isWideLayout ? -1.5 : -1.33)
+        return RenderedSpec(content: .text(text, size: size, weight: .regular), labelOffsetY: offset)
+    }
+
+    private static func accessibilityLabel(for key: Key) -> String? {
+        switch key.action {
+        case .character(let text):
+            if case .text(let label) = key.label, !label.isEmpty { return label }
+            return text
+        case .shift:
+            if case .symbol("capslock.fill") = key.label { return "Caps Lock" }
+            return "Shift"
+        case .backspace:
+            return "Delete"
+        case .space:
+            return "Space"
+        case .return:
+            if case .text(let label) = key.label, !label.isEmpty { return label }
+            return "Return"
+        case .page(.numbers):
+            return "Numbers"
+        case .page(.symbols):
+            return "Symbols"
+        case .page(.letters):
+            return "Letters"
+        case .page(let page):
+            return page.rawValue
+        case .globe:
+            return "Next keyboard"
+        case .nextInputMode:
+            if case .text(let label) = key.label, !label.isEmpty {
+                switch label {
+                case "中": return "Switch to Chinese"
+                case "EN": return "Switch to English"
+                default: return "Switch to \(label)"
+                }
+            }
+            return "Switch input mode"
+        case .custom(let id):
+            if case .text(let label) = key.label, !label.isEmpty { return label }
+            return id
         }
     }
 
     private func updateContainerAppearance() {
         if layout.style == .grid {
             contentView.clipsToBounds = true
-            if #available(iOS 26.0, *) {
-                contentView.cornerConfiguration = .uniformTopRadius(
-                    .fixed(Self.gridTopCornerRadius),
-                    bottomLeftRadius: .containerConcentric(minimum: Self.gridBottomCornerRadius),
-                    bottomRightRadius: .containerConcentric(minimum: Self.gridBottomCornerRadius)
-                )
-            } else {
-                contentView.layer.cornerRadius = Self.gridTopCornerRadius
-                contentView.layer.cornerCurve = .continuous
-            }
+            contentView.layer.cornerRadius = Self.gridCornerRadius
+            contentView.layer.cornerCurve = .continuous
+            contentView.layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+            contentView.layer.borderColor = UIColor.gridHairline.resolvedColor(with: traitCollection).cgColor
         } else {
             contentView.clipsToBounds = false
-            if #available(iOS 26.0, *) {
-                contentView.cornerConfiguration = .corners(radius: .fixed(0))
-            } else {
-                contentView.layer.cornerRadius = 0
-            }
-        }
-    }
-
-    private static func fontSize(for size: Key.LabelSize) -> CGFloat {
-        switch size {
-        case .large: 25
-        case .medium: 22
-        case .small: 16
+            contentView.layer.cornerRadius = 0
+            contentView.layer.borderWidth = 0
+            contentView.layer.borderColor = nil
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let wide = isWideLayout
+        if wide != lastIsWideLayout {
+            lastIsWideLayout = wide
+            updateKeys()
+        }
         updateFrames()
     }
 
     private func updateFrames() {
         let isGrid = layout.style == .grid
-        contentView.frame = bounds
+        if isGrid {
+            let gridRect = CGRect(
+                x: leftEdgeInset,
+                y: topEdgeInset,
+                width: max(0, bounds.width - leftEdgeInset - rightEdgeInset),
+                height: max(0, bounds.height - topEdgeInset)
+            )
+            contentView.frame = pixelSnapped(gridRect)
+        } else {
+            contentView.frame = bounds
+        }
 
         let spacing = keySpacing
         let edgeInsets = keyEdgeInsets
-        keyFrames = KeyboardGeometry.frames(for: layout, in: bounds.size, keySpacing: spacing, edgeInsets: edgeInsets)
+        let layoutSize = contentView.bounds.size
+        keyFrames = KeyboardGeometry.frames(for: layout, in: layoutSize, keySpacing: spacing, edgeInsets: edgeInsets)
         for (frame, view) in zip(keyFrames, keyViews) {
-            view.frame = isGrid ? pixelSnapped(frame.visualFrame) : frame.visualFrame
+            view.frame = pixelSnapped(frame.visualFrame)
         }
         if let globe = keyFrames.first(where: { $0.key.action == .globe }) {
-            globeButton.frame = globe.touchFrame
+            globeButton.frame = globe.touchFrame.offsetBy(dx: contentView.frame.minX, dy: contentView.frame.minY)
             globeButton.isHidden = false
         } else {
             globeButton.isHidden = true
         }
         if let frame = KeyboardGeometry.alternativesFrame(
             for: layout,
-            in: bounds.size,
+            in: layoutSize,
             keySpacing: spacing,
             edgeInsets: edgeInsets
         ) {
             alternativesView.visibleRowCount = max(1, Int(layout.alternativesFrame?.height ?? 4))
-            alternativesView.frame = isGrid ? pixelSnapped(frame) : frame
+            alternativesView.frame = pixelSnapped(frame)
             alternativesView.isHidden = false
         } else {
             alternativesView.isHidden = true
@@ -185,20 +465,38 @@ final class KeyboardView: UIView {
         if let symbolGrid = layout.symbolGrid,
            let frame = KeyboardGeometry.symbolGridFrame(
                for: layout,
-               in: bounds.size,
+               in: layoutSize,
                keySpacing: spacing,
                edgeInsets: edgeInsets
            ) {
             symbolGridView.columnCount = symbolGrid.columns
             symbolGridView.visibleRowCount = max(1, Int(symbolGrid.frame.height))
-            symbolGridView.showsLeadingDivider = isGrid && symbolGrid.frame.minX > 0
+            symbolGridView.showsLeadingDivider = false
             symbolGridView.showsTopDivider = isGrid && symbolGrid.frame.minY > 0
             symbolGridView.symbols = symbolGrid.symbols
-            symbolGridView.frame = isGrid ? pixelSnapped(frame) : frame
+            symbolGridView.frame = pixelSnapped(frame)
             symbolGridView.isHidden = false
         } else {
             symbolGridView.isHidden = true
         }
+        if isGrid && layout.columns >= 3 && layoutSize.width > 0 && layoutSize.height > 0 {
+            let scale = max(traitCollection.displayScale, 1)
+            let hairline = 1 / scale
+            let colWidth = layoutSize.width / CGFloat(layout.columns)
+            // Place both column dividers symmetrically on the character pad side of each rail boundary.
+            let leftX = (colWidth * scale).rounded() / scale
+            let rightX = ((CGFloat(layout.columns - 1) * colWidth) * scale).rounded() / scale - hairline
+            gridLeftColumnDivider.frame = CGRect(x: leftX, y: 0, width: hairline, height: layoutSize.height)
+            gridRightColumnDivider.frame = CGRect(x: rightX, y: 0, width: hairline, height: layoutSize.height)
+            gridLeftColumnDivider.isHidden = false
+            gridRightColumnDivider.isHidden = false
+            contentView.bringSubviewToFront(gridLeftColumnDivider)
+            contentView.bringSubviewToFront(gridRightColumnDivider)
+        } else {
+            gridLeftColumnDivider.isHidden = true
+            gridRightColumnDivider.isHidden = true
+        }
+        updateCallout()
     }
 
     private func pixelSnapped(_ rect: CGRect) -> CGRect {
@@ -211,17 +509,21 @@ final class KeyboardView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        calloutDismissWorkItem?.cancel()
+        calloutDismissWorkItem = nil
         commitTrackedTouches()
         for touch in touches {
             let index = keyIndex(at: touch.location(in: self))
             let isBackspace = index.map { keys[$0].action == .backspace } ?? false
             trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: !isBackspace)
+            activeCalloutTouch = touch
             setHighlighted(true, at: index)
             if isBackspace {
                 onKeyPress?(.backspace)
                 startRepeatingBackspace()
             }
         }
+        updateCallout()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -235,22 +537,46 @@ final class KeyboardView: UIView {
             setHighlighted(false, at: tracked.keyIndex)
             setHighlighted(true, at: index)
             trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: true)
+            activeCalloutTouch = touch
         }
+        updateCallout()
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let hadVisibleCallout = !calloutView.isHidden
         for touch in touches {
             release(touch, fires: true)
+        }
+        if hadVisibleCallout && activeCalloutTouch == nil {
+            scheduleCalloutDismiss()
+        } else {
+            updateCallout()
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        calloutDismissWorkItem?.cancel()
+        calloutDismissWorkItem = nil
         for touch in touches {
             release(touch, fires: false)
         }
+        updateCallout()
+    }
+
+    private func scheduleCalloutDismiss() {
+        calloutDismissWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.activeCalloutTouch == nil else { return }
+            self.calloutView.isHidden = true
+        }
+        calloutDismissWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: workItem)
     }
 
     private func release(_ touch: UITouch, fires: Bool) {
+        if activeCalloutTouch === touch {
+            activeCalloutTouch = nil
+        }
         guard let tracked = trackedTouches.removeValue(forKey: touch) else { return }
         setHighlighted(false, at: tracked.keyIndex)
         if !tracked.firesOnRelease {
@@ -268,13 +594,95 @@ final class KeyboardView: UIView {
     }
 
     private func cancelTrackedTouches() {
+        calloutDismissWorkItem?.cancel()
+        calloutDismissWorkItem = nil
         for touch in Array(trackedTouches.keys) {
             release(touch, fires: false)
         }
+        activeCalloutTouch = nil
+        calloutView.isHidden = true
+    }
+
+    private func updateCallout() {
+        guard layout.style == .standard,
+              let touch = activeCalloutTouch,
+              let index = trackedTouches[touch]?.keyIndex,
+              keyViews.indices.contains(index),
+              case .character = keys[index].action,
+              case .text(let text) = keys[index].label,
+              !text.isEmpty
+        else {
+            calloutView.isHidden = true
+            return
+        }
+
+        let keyRect = keyViews[index].convert(keyViews[index].bounds, to: self)
+        let desiredHeadHeight: CGFloat = isCompactHeight ? 42 : 48
+        let headWidth = max(keyRect.width * 1.48, 52)
+        // Keep edge-key heads strictly flush with the key's outer edge (no outward 2pt kink).
+        let minBoundX = max(leftEdgeInset, 0)
+        let maxBoundX = max(minBoundX, bounds.width - max(rightEdgeInset, 0) - headWidth)
+        let headMinX = min(max(keyRect.midX - headWidth / 2, minBoundX), maxBoundX)
+
+        let isTopRow = keyRect.minY < 16
+        let isLeftEdge = touchesLeftBezel && abs(headMinX - keyRect.minX) <= 0.5
+        let isRightEdge = touchesRightBezel && abs(headMinX + headWidth - keyRect.maxX) <= 0.5
+        let isTopCornerEdge = isTopRow && (isLeftEdge || isRightEdge)
+
+        // Top-row corner keys sit under the curved Liquid Glass top bezel; keep clean clearance + matching outer curve.
+        let topMargin: CGFloat = isTopCornerEdge ? (isCompactHeight ? 4 : 9) : 2
+        let neckHeight: CGFloat = isTopCornerEdge ? (isCompactHeight ? 5 : 7) : (isCompactHeight ? 6 : 10)
+        let minHeadroom: CGFloat = isCompactHeight ? 28 : 34
+        let headroom = keyRect.minY + frame.minY - topMargin
+        // If there isn't room above the key (e.g. top row with a hidden bar), rely on pressed-key highlight cleanly.
+        guard headroom >= minHeadroom else {
+            calloutView.isHidden = true
+            return
+        }
+        let topReach = min(desiredHeadHeight + neckHeight, headroom)
+        let headHeight = max(24, topReach - neckHeight)
+
+        let totalMinX = min(headMinX, keyRect.minX)
+        let totalMaxX = max(headMinX + headWidth, keyRect.maxX)
+        let totalMinY = keyRect.minY - headHeight - neckHeight
+        let snappedFrame = pixelSnapped(CGRect(
+            x: totalMinX,
+            y: totalMinY,
+            width: totalMaxX - totalMinX,
+            height: keyRect.maxY - totalMinY
+        ))
+
+        let localHead = CGRect(
+            x: headMinX - snappedFrame.minX,
+            y: totalMinY - snappedFrame.minY,
+            width: headWidth,
+            height: headHeight
+        )
+        let localStem = CGRect(
+            x: keyRect.minX - snappedFrame.minX,
+            y: keyRect.minY - snappedFrame.minY,
+            width: keyRect.width,
+            height: keyRect.height
+        )
+        calloutView.frame = snappedFrame
+        calloutView.configure(
+            text: Self.displayQuotes[text] ?? text,
+            headRect: localHead,
+            stemRect: localStem,
+            stemCornerRadius: keycapCornerRadius,
+            topLeftHeadRadius: isTopRow && isLeftEdge ? 18 : 11,
+            topRightHeadRadius: isTopRow && isRightEdge ? 18 : 11,
+            isTopRow: isTopRow,
+            isCompactHeight: isCompactHeight
+        )
+        calloutView.isHidden = false
     }
 
     private func keyIndex(at point: CGPoint) -> Int? {
-        KeyboardGeometry.keyIndex(at: point, in: keyFrames, characterWeights: hitTestCharacterWeights)
+        guard contentView.bounds.width > 0, contentView.bounds.height > 0 else { return nil }
+        let localX = min(max(point.x - contentView.frame.minX, 0), contentView.bounds.width - 0.001)
+        let localY = point.y - contentView.frame.minY
+        return KeyboardGeometry.keyIndex(at: CGPoint(x: localX, y: localY), in: keyFrames, characterWeights: hitTestCharacterWeights)
     }
 
     private func setHighlighted(_ isHighlighted: Bool, at index: Int?) {
@@ -300,6 +708,156 @@ final class KeyboardView: UIView {
     private func stopRepeatingBackspace() {
         repeatTimer?.invalidate()
         repeatTimer = nil
+    }
+}
+
+private final class KeyCalloutView: UIView {
+    private let shapeLayer = CAShapeLayer()
+    private let label = UILabel()
+    private var headRect: CGRect = .zero
+    private var stemRect: CGRect = .zero
+    private var stemCornerRadius: CGFloat = 8
+    private var topLeftHeadRadius: CGFloat = 11
+    private var topRightHeadRadius: CGFloat = 11
+    private var labelOffsetY: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+
+        shapeLayer.shadowColor = UIColor.black.cgColor
+        shapeLayer.shadowRadius = 7
+        shapeLayer.shadowOffset = CGSize(width: 0, height: 2)
+        layer.addSublayer(shapeLayer)
+
+        label.textAlignment = .center
+        label.textColor = .label
+        addSubview(label)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self]) { (self: Self, _) in
+            self.updateColors()
+        }
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(
+        text: String,
+        headRect: CGRect,
+        stemRect: CGRect,
+        stemCornerRadius: CGFloat,
+        topLeftHeadRadius: CGFloat = 11,
+        topRightHeadRadius: CGFloat = 11,
+        isTopRow: Bool = false,
+        isCompactHeight: Bool
+    ) {
+        self.headRect = headRect
+        self.stemRect = stemRect
+        self.stemCornerRadius = stemCornerRadius
+        self.topLeftHeadRadius = topLeftHeadRadius
+        self.topRightHeadRadius = topRightHeadRadius
+        label.text = text
+        let isLowercase = text.count == 1 && (text.first?.isLowercase ?? false)
+        // Keep one uniform glyph size across the entire top row so sliding q <-> w never jumps font size.
+        let fontSize: CGFloat = if isCompactHeight {
+            26
+        } else if isTopRow {
+            30
+        } else {
+            34
+        }
+        label.font = .systemFont(ofSize: fontSize, weight: .regular)
+        labelOffsetY = isLowercase ? -2.0 : -0.5
+        updateGeometry()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateGeometry()
+    }
+
+    private func updateGeometry() {
+        let path = Self.calloutPath(
+            head: headRect,
+            stem: stemRect,
+            stemRadius: stemCornerRadius,
+            topLeftRadius: topLeftHeadRadius,
+            topRightRadius: topRightHeadRadius
+        )
+        shapeLayer.frame = bounds
+        shapeLayer.path = path.cgPath
+        shapeLayer.shadowPath = path.cgPath
+        label.frame = headRect.offsetBy(dx: 0, dy: labelOffsetY)
+    }
+
+    /// Continuous rounded-head + flared-neck + keycap-stem path anchored to the pressed key.
+    private static func calloutPath(
+        head: CGRect,
+        stem: CGRect,
+        stemRadius: CGFloat,
+        topLeftRadius: CGFloat,
+        topRightRadius: CGFloat
+    ) -> UIBezierPath {
+        let rTL = min(topLeftRadius, head.width / 2, head.height / 2)
+        let rTR = min(topRightRadius, head.width / 2, head.height / 2)
+        let rStem = min(stemRadius, stem.width / 2, stem.height / 2)
+        let neckTop = head.maxY
+        let neckBottom = stem.minY + 4
+        let neckMid = (neckTop + neckBottom) / 2
+
+        let path = UIBezierPath()
+        // Top-left corner of head, clockwise.
+        path.move(to: CGPoint(x: head.minX + rTL, y: head.minY))
+        path.addLine(to: CGPoint(x: head.maxX - rTR, y: head.minY))
+        path.addQuadCurve(
+            to: CGPoint(x: head.maxX, y: head.minY + rTR),
+            controlPoint: CGPoint(x: head.maxX, y: head.minY)
+        )
+        path.addLine(to: CGPoint(x: head.maxX, y: neckTop - 2))
+        // Right flared neck down to stem right edge.
+        path.addCurve(
+            to: CGPoint(x: stem.maxX, y: neckBottom),
+            controlPoint1: CGPoint(x: head.maxX, y: neckMid),
+            controlPoint2: CGPoint(x: stem.maxX, y: neckMid)
+        )
+        // Right edge and bottom of stem.
+        path.addLine(to: CGPoint(x: stem.maxX, y: stem.maxY - rStem))
+        path.addQuadCurve(
+            to: CGPoint(x: stem.maxX - rStem, y: stem.maxY),
+            controlPoint: CGPoint(x: stem.maxX, y: stem.maxY)
+        )
+        path.addLine(to: CGPoint(x: stem.minX + rStem, y: stem.maxY))
+        path.addQuadCurve(
+            to: CGPoint(x: stem.minX, y: stem.maxY - rStem),
+            controlPoint: CGPoint(x: stem.minX, y: stem.maxY)
+        )
+        path.addLine(to: CGPoint(x: stem.minX, y: neckBottom))
+        // Left flared neck back up to head left edge.
+        path.addCurve(
+            to: CGPoint(x: head.minX, y: neckTop - 2),
+            controlPoint1: CGPoint(x: stem.minX, y: neckMid),
+            controlPoint2: CGPoint(x: head.minX, y: neckMid)
+        )
+        path.addLine(to: CGPoint(x: head.minX, y: head.minY + rTL))
+        path.addQuadCurve(
+            to: CGPoint(x: head.minX + rTL, y: head.minY),
+            controlPoint: CGPoint(x: head.minX, y: head.minY)
+        )
+        path.close()
+        return path
+    }
+
+    private func updateColors() {
+        shapeLayer.fillColor = UIColor.keycapCalloutFill.resolvedColor(with: traitCollection).cgColor
+        shapeLayer.strokeColor = UIColor.keycapCalloutStroke.resolvedColor(with: traitCollection).cgColor
+        shapeLayer.lineWidth = 1 / max(traitCollection.displayScale, 1)
+        shapeLayer.shadowOpacity = traitCollection.userInterfaceStyle == .dark ? 0.30 : 0.16
+        label.textColor = .label
     }
 }
 

@@ -97,7 +97,46 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
     method.traits.showsGlobeKey = true
     frames = KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing)
     #expect(frames.suffix(5).map(\.key.action) == [.page(.numbers), .nextInputMode, .globe, .space, .return])
+    let space = try #require(frames.first { $0.key.action == .space })
+    let returnKey = try #require(frames.first { $0.key.action == .return })
+    #expect(space.touchFrame.width == 200)
+    #expect(returnKey.touchFrame.width == 78)
     #expect(isTiled(by: frames))
+}
+
+@Test func thirdRowSeparatesShiftAndBackspaceWithoutDeadZones() throws {
+    let frames = frames(.letters)
+    let shift = try #require(frames.first { $0.key.action == .shift })
+    let z = try #require(frames.first { $0.key.action == .character("z") })
+    let m = try #require(frames.first { $0.key.action == .character("m") })
+    let backspace = try #require(frames.first { $0.key.action == .backspace })
+
+    // 0.2u gutter plus inter-key spacing separates modifiers from Z and M visually.
+    #expect(z.visualFrame.minX - shift.visualFrame.maxX > spacing.width)
+    #expect(backspace.visualFrame.minX - m.visualFrame.maxX > spacing.width)
+    // Touch frames meet cleanly at the midpoint of each gutter.
+    #expect(abs(shift.touchFrame.maxX - z.touchFrame.minX) < 0.001)
+    #expect(abs(m.touchFrame.maxX - backspace.touchFrame.minX) < 0.001)
+    #expect(isTiled(by: frames))
+}
+
+@Test func asymmetricEdgeInsetsPositionKeysAndKeepTouchTiling() throws {
+    let method = LatinInputMethod(layout: .englishQWERTY)
+    let insets = KeyboardEdgeInsets(top: 5.5, left: 6.5, bottom: 0, right: 6.5)
+    let frames = KeyboardGeometry.frames(
+        for: method.state.layout,
+        in: CGSize(width: 402, height: 210.5),
+        keySpacing: CGSize(width: 6, height: 11),
+        edgeInsets: insets
+    )
+    let q = try #require(frames.first { $0.key.action == .character("q") })
+    let p = try #require(frames.first { $0.key.action == .character("p") })
+    let space = try #require(frames.first { $0.key.action == .space })
+    #expect(abs(q.visualFrame.minX - 6.5) < 0.001)
+    #expect(abs(q.visualFrame.minY - 5.5) < 0.001)
+    #expect(abs(q.visualFrame.height - 43.0) < 0.001)
+    #expect(abs(p.visualFrame.maxX - (402 - 6.5)) < 0.001)
+    #expect(abs(space.visualFrame.maxY - 210.5) < 0.001)
 }
 
 @Test func gridLayoutPlacesAPadWithSideColumnsAndTallKeys() throws {

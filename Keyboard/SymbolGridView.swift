@@ -42,7 +42,10 @@ final class SymbolGridView: UIView, UICollectionViewDataSource, UICollectionView
     var onSelect: ((String) -> Void)?
 
     private let gridLayout = SymbolGridLayout()
+    private let collectionContainer = UIView()
     private let collectionView: UICollectionView
+    private let bottomFadeMask = CAGradientLayer()
+    private let moreIndicator = UIImageView()
     private let topDivider = UIView()
     private let leadingDivider = UIView()
     private var lastBoundsSize: CGSize = .zero
@@ -54,7 +57,7 @@ final class SymbolGridView: UIView, UICollectionViewDataSource, UICollectionView
         clipsToBounds = true
 
         collectionView.backgroundColor = .clear
-        collectionView.showsVerticalScrollIndicator = true
+        collectionView.showsVerticalScrollIndicator = false
         collectionView.alwaysBounceVertical = true
         collectionView.dataSource = self
         collectionView.delegate = self
@@ -63,7 +66,23 @@ final class SymbolGridView: UIView, UICollectionViewDataSource, UICollectionView
             collectionView.topEdgeEffect.isHidden = true
             collectionView.bottomEdgeEffect.isHidden = true
         }
-        addSubview(collectionView)
+        collectionContainer.backgroundColor = .clear
+        collectionContainer.addSubview(collectionView)
+        addSubview(collectionContainer)
+
+        bottomFadeMask.startPoint = CGPoint(x: 0.5, y: 0)
+        bottomFadeMask.endPoint = CGPoint(x: 0.5, y: 1)
+        bottomFadeMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+
+        moreIndicator.image = UIImage(
+            systemName: "chevron.compact.down",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        )
+        moreIndicator.tintColor = .scrollCueTint
+        moreIndicator.contentMode = .center
+        moreIndicator.isUserInteractionEnabled = false
+        moreIndicator.isHidden = true
+        addSubview(moreIndicator)
 
         topDivider.backgroundColor = .gridHairline
         topDivider.isUserInteractionEnabled = false
@@ -87,7 +106,8 @@ final class SymbolGridView: UIView, UICollectionViewDataSource, UICollectionView
     override func layoutSubviews() {
         super.layoutSubviews()
         gridLayout.displayScale = traitCollection.displayScale
-        collectionView.frame = bounds
+        collectionContainer.frame = bounds
+        collectionView.frame = collectionContainer.bounds
         let hairline = 1 / max(traitCollection.displayScale, 1)
         topDivider.isHidden = !showsTopDivider
         leadingDivider.isHidden = !showsLeadingDivider
@@ -98,6 +118,34 @@ final class SymbolGridView: UIView, UICollectionViewDataSource, UICollectionView
             lastBoundsSize = bounds.size
             gridLayout.invalidateLayout()
         }
+        collectionView.layoutIfNeeded()
+        updateBottomFadeMask()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateBottomFadeMask()
+    }
+
+    private func updateBottomFadeMask() {
+        let width = collectionContainer.bounds.width
+        let height = collectionContainer.bounds.height
+        let contentHeight = gridLayout.collectionViewContentSize.height
+        let hasMoreBelow = height > 0
+            && contentHeight > height + 2
+            && collectionView.contentOffset.y + height < contentHeight - 2
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if hasMoreBelow {
+            let fadeStart = max(0, (height - 16) / height)
+            bottomFadeMask.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            bottomFadeMask.locations = [0, NSNumber(value: Double(fadeStart)), 1]
+            collectionContainer.layer.mask = bottomFadeMask
+        } else {
+            collectionContainer.layer.mask = nil
+        }
+        CATransaction.commit()
+        moreIndicator.isHidden = !hasMoreBelow
+        moreIndicator.frame = CGRect(x: 0, y: max(0, height - 12), width: width, height: 10)
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -112,8 +160,7 @@ final class SymbolGridView: UIView, UICollectionViewDataSource, UICollectionView
         if let cell = cell as? SymbolCell, symbols.indices.contains(indexPath.item) {
             let symbol = symbols[indexPath.item]
             let columns = max(1, columnCount)
-            cell.label.text = symbol
-            cell.accessibilityLabel = symbol
+            cell.configure(symbol: symbol)
             cell.showsLeadingDivider = indexPath.item % columns > 0
             cell.showsTopDivider = indexPath.item >= columns
         }
@@ -201,7 +248,12 @@ private final class SymbolGridLayout: UICollectionViewLayout {
 private final class SymbolCell: UICollectionViewCell {
     static let reuseIdentifier = "symbol"
 
+    private static let cjkPunctuationMarks: Set<String> = [
+        "，", "。", "？", "！", "、", "：", "；", "……", "…", "～", "“", "”", "‘", "’", "（", "）", "《", "》", "【", "】", "—", "·",
+    ]
+
     let label = UILabel()
+    private var opticalOffset: CGPoint = .zero
 
     var showsTopDivider = false {
         didSet {
@@ -227,8 +279,6 @@ private final class SymbolCell: UICollectionViewCell {
         label.textAlignment = .center
         label.font = .systemFont(ofSize: 22)
         label.textColor = .label
-        label.frame = contentView.bounds
-        label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(label)
 
         topDivider.backgroundColor = .gridHairline
@@ -239,7 +289,7 @@ private final class SymbolCell: UICollectionViewCell {
         contentView.addSubview(leadingDivider)
 
         isAccessibilityElement = true
-        accessibilityTraits = .button
+        accessibilityTraits = .keyboardKey
 
         registerForTraitChanges([UITraitDisplayScale.self]) { (self: Self, _) in
             self.setNeedsLayout()
@@ -251,8 +301,20 @@ private final class SymbolCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func configure(symbol: String) {
+        let isCJKPunct = Self.cjkPunctuationMarks.contains(symbol)
+        let font: UIFont = isCJKPunct ? KeyView.cjkPunctuationFont(ofSize: 22) : .systemFont(ofSize: 22)
+        label.font = font
+        label.text = symbol
+        accessibilityLabel = symbol
+        // Optically center every symbol (both CJK and Latin marks like @, +, -, :) consistently.
+        opticalOffset = KeyView.opticalGlyphCenterOffset(for: symbol, font: font)
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        label.frame = contentView.bounds.offsetBy(dx: opticalOffset.x, dy: opticalOffset.y)
         let hairline = 1 / max(traitCollection.displayScale, 1)
         topDivider.isHidden = !showsTopDivider
         leadingDivider.isHidden = !showsLeadingDivider

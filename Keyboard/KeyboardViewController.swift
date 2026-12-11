@@ -4,14 +4,16 @@ import UIKit
 final class KeyboardViewController: UIInputViewController {
     private static let userWordsKey = "userWords"
     private static let englishID = English().id
-    #if DEBUG
-    private static let debugBuildMarker = "open ios keyboard"
-    #endif
+    private static let chineseID = SimplifiedChinese().id
+    private static let idleChinesePunctuation: [Candidate] = ["，", "。", "？", "！", "、", "：", "；", "……"]
+        .enumerated()
+        .map { Candidate(id: -($0.offset + 1), text: $0.element) }
     // Extension-local defaults remain writable without Allow Full Access.
     private static let localDefaults = UserDefaults.standard
 
-    private static let barDockButtonWidth: CGFloat = 40
-    private static let barDockInset: CGFloat = 48
+    private static let barDockButtonWidth: CGFloat = 44
+    private static let barDockInset: CGFloat = 56
+    private static let targetOuterSideMargin: CGFloat = 6.5
 
     private let sharedDefaults = KeyboardSettings.sharedDefaults()
     private lazy var alignmentStore = KeyboardAlignmentStore(
@@ -72,7 +74,12 @@ final class KeyboardViewController: UIInputViewController {
 
         candidateBar.onSelect = { [weak self] candidate in
             guard let self else { return }
-            apply(session.select(candidate, contextBefore: contextBefore, at: now))
+            if session.state.candidates.isEmpty && session.state.composition == nil {
+                textDocumentProxy.insertText(candidate.text)
+                apply(session.contextDidChange(contextBefore))
+            } else {
+                apply(session.select(candidate, contextBefore: contextBefore, at: now))
+            }
         }
 
         suggestionBar.onSelect = { [weak self] suggestion in
@@ -91,9 +98,6 @@ final class KeyboardViewController: UIInputViewController {
             autocomplete?.userWords = userWords
             Self.localDefaults.set(userWords, forKey: Self.userWordsKey)
         }
-        #if DEBUG
-        suggestionBar.placeholder = Self.debugBuildMarker
-        #endif
 
         settings = KeyboardSettings.load(from: sharedDefaults)
         keyboardAlignment = alignmentStore.load()
@@ -167,11 +171,11 @@ final class KeyboardViewController: UIInputViewController {
             candidateBar.rightAnchor.constraint(equalTo: suggestionBar.rightAnchor),
             candidateBar.topAnchor.constraint(equalTo: suggestionBar.topAnchor),
             candidateBar.bottomAnchor.constraint(equalTo: suggestionBar.bottomAnchor),
-            leftDockButton.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor, constant: 4),
+            leftDockButton.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor, constant: 8),
             leftDockButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
             leftDockButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
             leftDockButton.widthAnchor.constraint(equalToConstant: Self.barDockButtonWidth),
-            rightDockButton.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor, constant: -4),
+            rightDockButton.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor, constant: -8),
             rightDockButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
             rightDockButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
             rightDockButton.widthAnchor.constraint(equalToConstant: Self.barDockButtonWidth),
@@ -209,8 +213,35 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        updateHorizontalEdgeInsets()
         // `needsInputModeSwitchKey` is only reliable once the view is on screen.
         render()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateHorizontalEdgeInsets()
+    }
+
+    private func updateHorizontalEdgeInsets() {
+        let hostLeft: CGFloat
+        let hostRight: CGFloat
+        if let window = view.window {
+            let frameInWindow = view.convert(view.bounds, to: window)
+            let windowLeft = max(0, frameInWindow.minX)
+            let windowRight = max(0, window.bounds.width - frameInWindow.maxX)
+            let screenWidth = window.windowScene?.screen.bounds.width ?? window.bounds.width
+            let screenDelta = screenWidth - view.bounds.width
+            // A small delta between screen and extension width indicates host Liquid Glass side insets (e.g. Duo).
+            let shellInset: CGFloat = (screenDelta > 0 && screenDelta <= 32) ? screenDelta / 2 : 0
+            hostLeft = max(windowLeft, shellInset)
+            hostRight = max(windowRight, shellInset)
+        } else {
+            hostLeft = 0
+            hostRight = 0
+        }
+        keyboardView.leftEdgeInset = max(0, Self.targetOuterSideMargin - hostLeft)
+        keyboardView.rightEdgeInset = max(0, Self.targetOuterSideMargin - hostRight)
     }
 
     override func textDidChange(_ textInput: (any UITextInput)?) {
@@ -223,11 +254,17 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private var barHeight: CGFloat {
-        isCompactHeight ? 34 : 38
+        isCompactHeight ? 36 : 47
     }
 
-    private var rowHeight: CGFloat {
-        isCompactHeight ? 42 : 56
+    private func rowHeight(forDockedWidth width: CGFloat) -> CGFloat {
+        if isCompactHeight { return 42 }
+        // Match native 54pt row pitch on ~393–402pt phones and 56pt on wider screens (Duo / Pro Max).
+        return width > 0 && width < 430 ? 54 : 56
+    }
+
+    private var bottomTrim: CGFloat {
+        isCompactHeight ? 3.5 : 5.5
     }
 
     private var contextBefore: String {
@@ -325,7 +362,29 @@ final class KeyboardViewController: UIInputViewController {
         guard alignment != keyboardAlignment else { return }
         keyboardAlignment = alignment
         alignmentStore.save(alignment)
-        updateOneHandedLayout(showsCandidateBar: session.state.showsCandidateBar, animated: animated)
+        let state = session.state
+        let showsTopBar = shouldShowTopBar(for: state, allowsAutocorrection: currentAllowsAutocorrection)
+        updateOneHandedLayout(showsCandidateBar: showsTopBar, animated: animated)
+        updateKeysHeight(for: state)
+    }
+
+    private var currentAllowsAutocorrection: Bool {
+        textDocumentProxy.autocorrectionType != .no
+            && textDocumentProxy.keyboardType != .URL
+            && textDocumentProxy.keyboardType != .emailAddress
+    }
+
+    private func shouldShowTopBar(for state: InputMethodState, allowsAutocorrection: Bool) -> Bool {
+        let reservesPendingAutocompleteBar = autocomplete == nil
+            && allowsAutocorrection
+            && session.activeMode.language.id == Self.englishID
+        return state.showsCandidateBar || reservesPendingAutocompleteBar
+    }
+
+    private func updateKeysHeight(for state: InputMethodState) {
+        let dockedWidth = lastOneHandedLayout?.contentWidth ?? view.bounds.width
+        let pitch = rowHeight(forDockedWidth: dockedWidth)
+        keysHeightConstraint?.constant = CGFloat(state.layout.rows) * pitch - bottomTrim
     }
 
     private func updateOneHandedLayout(showsCandidateBar: Bool, animated: Bool) {
@@ -342,7 +401,9 @@ final class KeyboardViewController: UIInputViewController {
             foldedWidth: foldedWidth
         )
         let showsFullWidthDockButtons = oneHanded.supportsAlignment && oneHanded.activeAlignment == .full
-        let desiredBarHeight = (showsCandidateBar || showsFullWidthDockButtons) ? barHeight : 0
+        // Keep dock buttons at least 44pt tall even in compact height so they meet HIG touch target minimums.
+        let activeBarHeight = showsFullWidthDockButtons ? max(barHeight, 44) : barHeight
+        let desiredBarHeight = (showsCandidateBar || showsFullWidthDockButtons) ? activeBarHeight : 0
         let layoutChanged = oneHanded != lastOneHandedLayout
         let buttonsChanged = leftDockButton.isHidden == showsFullWidthDockButtons
         let barHeightChanged = barHeightConstraint?.constant != desiredBarHeight
@@ -358,6 +419,8 @@ final class KeyboardViewController: UIInputViewController {
 
         dockLeftConstraint?.constant = oneHanded.contentMinX
         dockRightConstraint?.constant = -(containerWidth - oneHanded.contentMinX - oneHanded.contentWidth)
+        keyboardView.touchesLeftBezel = oneHanded.activeAlignment != .right
+        keyboardView.touchesRightBezel = oneHanded.activeAlignment != .left
 
         if let gutterMinX = oneHanded.gutterMinX, let gutterWidth = oneHanded.gutterWidth {
             gutterView.alignment = oneHanded.activeAlignment
@@ -388,9 +451,7 @@ final class KeyboardViewController: UIInputViewController {
         case .allCharacters: .allCharacters
         default: .sentences
         }
-        let allowsAutocorrection = textDocumentProxy.autocorrectionType != .no
-            && textDocumentProxy.keyboardType != .URL
-            && textDocumentProxy.keyboardType != .emailAddress
+        let allowsAutocorrection = currentAllowsAutocorrection
         let traits = HostTraits(
             autocapitalization: settings.autocapitalization(forField: fieldAutocapitalization),
             returnKeyType: (textDocumentProxy.returnKeyType ?? .default).core,
@@ -402,14 +463,36 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         let state = session.state
+        keyboardView.isCompactHeight = isCompactHeight
         keyboardView.layout = state.layout
         keyboardView.alternatives = state.alternatives
         keyboardView.hitTestCharacterWeights = state.characterWeights
 
+        let showsTopBar = shouldShowTopBar(for: state, allowsAutocorrection: allowsAutocorrection)
+        let isChineseMode = session.activeMode.language.id == Self.chineseID
+
         let composingText = state.composition?.presentation == .bar ? state.composition?.text : nil
-        let showsCandidates = composingText != nil || !state.candidates.isEmpty
-        candidateBar.model = CandidateBarView.Model(composingText: composingText, candidates: state.candidates)
-        candidateBar.isHidden = !showsCandidates
+        let showsActiveCandidates = composingText != nil || !state.candidates.isEmpty
+        if showsActiveCandidates {
+            candidateBar.model = CandidateBarView.Model(
+                composingText: composingText,
+                candidates: state.candidates,
+                emphasizesLeadingCandidate: state.composition != nil,
+                isSubtle: false
+            )
+            candidateBar.isHidden = false
+        } else if isChineseMode && showsTopBar {
+            candidateBar.model = CandidateBarView.Model(
+                composingText: nil,
+                candidates: Self.idleChinesePunctuation,
+                emphasizesLeadingCandidate: false,
+                isSubtle: true
+            )
+            candidateBar.isHidden = false
+        } else {
+            candidateBar.model = CandidateBarView.Model()
+            candidateBar.isHidden = true
+        }
 
         let suggestions = state.wordSuggestions
         suggestionBar.suggestions = suggestions?.words ?? []
@@ -421,10 +504,10 @@ final class KeyboardViewController: UIInputViewController {
         case .remove(let word): "Remove “\(word)”"
         case nil: nil
         }
-        suggestionBar.isHidden = showsCandidates || !state.showsCandidateBar
+        suggestionBar.isHidden = !candidateBar.isHidden || !showsTopBar || session.activeMode.language.id != Self.englishID
 
-        keysHeightConstraint?.constant = CGFloat(state.layout.rows) * rowHeight
-        updateOneHandedLayout(showsCandidateBar: state.showsCandidateBar, animated: false)
+        updateOneHandedLayout(showsCandidateBar: showsTopBar, animated: false)
+        updateKeysHeight(for: state)
     }
 }
 

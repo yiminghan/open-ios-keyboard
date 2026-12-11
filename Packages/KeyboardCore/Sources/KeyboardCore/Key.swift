@@ -41,6 +41,7 @@ public struct Key: Hashable, Sendable {
     public enum Style: Hashable, Sendable {
         case character
         case modifier
+        case active
         case prominent
     }
 
@@ -48,6 +49,7 @@ public struct Key: Hashable, Sendable {
     public var label: Label
     public var labelSize: LabelSize
     public var secondaryLabel: String?
+    public var accessibilityLabel: String?
     public var style: Style
 
     public init(
@@ -55,12 +57,14 @@ public struct Key: Hashable, Sendable {
         label: Label,
         labelSize: LabelSize = .small,
         secondaryLabel: String? = nil,
+        accessibilityLabel: String? = nil,
         style: Style = .modifier
     ) {
         self.action = action
         self.label = label
         self.labelSize = labelSize
         self.secondaryLabel = secondaryLabel
+        self.accessibilityLabel = accessibilityLabel
         self.style = style
     }
 
@@ -79,7 +83,7 @@ public struct Key: Hashable, Sendable {
             label = .text("space")
             style = .character
         case .return:
-            label = .text("return")
+            label = .symbol("return.left")
         case .page(.letters):
             label = .text("ABC")
         case .page(.numbers):
@@ -108,13 +112,19 @@ public struct KeySlot: Hashable, Sendable {
 
     public var key: Key
     public var width: Width
+    /// Visual gap before this key in layout grid units; split evenly across adjacent touch frames.
+    public var leadingGap: Double
+    /// Visual gap after this key in layout grid units; split evenly across adjacent touch frames.
+    public var trailingGap: Double
 
-    public init(_ key: Key, width: Width = .units(1)) {
+    public init(_ key: Key, width: Width = .units(1), leadingGap: Double = 0, trailingGap: Double = 0) {
         self.key = key
         self.width = width
+        self.leadingGap = leadingGap
+        self.trailingGap = trailingGap
     }
 
-    public init(_ action: KeyAction, width: Width = .units(1)) {
-        self.init(Key(action), width: width)
+    public init(_ action: KeyAction, width: Width = .units(1), leadingGap: Double = 0, trailingGap: Double = 0) {
+        self.init(Key(action), width: width, leadingGap: leadingGap, trailingGap: trailingGap)
     }
 }
