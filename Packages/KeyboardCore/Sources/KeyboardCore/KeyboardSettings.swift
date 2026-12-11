@@ -15,7 +15,12 @@ public struct KeyboardSettings: Equatable, Sendable {
         public static let autoCapitalize = "autoCapitalize"
         public static let skipAllAutoCapitalization = "skipAllAutoCapitalization"
         public static let keyboardAlignment = "keyboardAlignment"
+        public static let keySound = "keySound"
+        public static let keySoundVolume = "keySoundVolume"
     }
+
+    public static let defaultKeySound = KeySound.tactile
+    public static let defaultKeySoundVolume = 0.7
 
     /// Enables automatic shift according to the host field’s capitalization trait.
     public var autoCapitalize: Bool
@@ -26,14 +31,24 @@ public struct KeyboardSettings: Equatable, Sendable {
     /// Preferred horizontal alignment on wide screens.
     public var keyboardAlignment: KeyboardAlignment
 
+    /// Switch sound played while typing.
+    public var keySound: KeySound
+
+    /// Linear gain from 0 to 1 applied to key sounds.
+    public var keySoundVolume: Double
+
     public init(
         autoCapitalize: Bool = false,
         skipAllAutoCapitalization: Bool = false,
-        keyboardAlignment: KeyboardAlignment = .full
+        keyboardAlignment: KeyboardAlignment = .full,
+        keySound: KeySound = KeyboardSettings.defaultKeySound,
+        keySoundVolume: Double = KeyboardSettings.defaultKeySoundVolume
     ) {
         self.autoCapitalize = autoCapitalize
         self.skipAllAutoCapitalization = skipAllAutoCapitalization
         self.keyboardAlignment = keyboardAlignment
+        self.keySound = keySound
+        self.keySoundVolume = min(max(keySoundVolume, 0), 1)
     }
 
     public var allowsAutoShift: Bool {
@@ -55,7 +70,9 @@ public struct KeyboardSettings: Equatable, Sendable {
         return KeyboardSettings(
             autoCapitalize: defaults.bool(forKey: Key.autoCapitalize),
             skipAllAutoCapitalization: defaults.bool(forKey: Key.skipAllAutoCapitalization),
-            keyboardAlignment: alignment
+            keyboardAlignment: alignment,
+            keySound: defaults.string(forKey: Key.keySound).flatMap(KeySound.init(rawValue:)) ?? defaultKeySound,
+            keySoundVolume: (defaults.object(forKey: Key.keySoundVolume) as? Double) ?? defaultKeySoundVolume
         )
     }
 
@@ -63,6 +80,8 @@ public struct KeyboardSettings: Equatable, Sendable {
         defaults?.set(autoCapitalize, forKey: Key.autoCapitalize)
         defaults?.set(skipAllAutoCapitalization, forKey: Key.skipAllAutoCapitalization)
         defaults?.set(keyboardAlignment.rawValue, forKey: Key.keyboardAlignment)
+        defaults?.set(keySound.rawValue, forKey: Key.keySound)
+        defaults?.set(keySoundVolume, forKey: Key.keySoundVolume)
     }
 
     public static func appGroupIdentifier(forBundleIdentifier bundleIdentifier: String?) -> String {

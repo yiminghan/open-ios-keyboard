@@ -9,6 +9,8 @@ import Testing
     #expect(!settings.allowsAutoShift)
     #expect(settings.allowsWordAutoCapitalization)
     #expect(settings.keyboardAlignment == .full)
+    #expect(settings.keySound == .tactile)
+    #expect(settings.keySoundVolume == 0.7)
 }
 
 @Test func skipAllAutoCapitalizationOverridesAutoShift() {
@@ -32,7 +34,9 @@ import Testing
     let updated = KeyboardSettings(
         autoCapitalize: true,
         skipAllAutoCapitalization: true,
-        keyboardAlignment: .right
+        keyboardAlignment: .right,
+        keySound: .creamy,
+        keySoundVolume: 0.25
     )
     updated.save(to: defaults)
     #expect(KeyboardSettings.load(from: defaults) == updated)

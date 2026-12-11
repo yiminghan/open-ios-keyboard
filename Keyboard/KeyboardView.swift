@@ -45,6 +45,9 @@ final class KeyboardView: UIView {
 
     var onKeyPress: ((KeyAction) -> Void)?
 
+    /// Reports physical key travel for sound feedback, separately from the action a key fires.
+    var onKeyStroke: ((KeySoundStroke, KeyAction) -> Void)?
+
     var alternatives: [Candidate] {
         get { alternativesView.alternatives }
         set { alternativesView.alternatives = newValue }
@@ -524,6 +527,9 @@ final class KeyboardView: UIView {
             trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: !isBackspace)
             activeCalloutTouch = touch
             setHighlighted(true, at: index)
+            if let index {
+                onKeyStroke?(.down, keys[index].action)
+            }
             if index.map({ keys[$0].action == .globe }) ?? false {
                 scheduleMenuHold(for: touch)
             }
@@ -680,6 +686,9 @@ final class KeyboardView: UIView {
         }
         guard let tracked = trackedTouches.removeValue(forKey: touch) else { return }
         setHighlighted(false, at: tracked.keyIndex)
+        if fires, let index = tracked.keyIndex {
+            onKeyStroke?(.up, keys[index].action)
+        }
         if !tracked.firesOnRelease {
             stopRepeatingBackspace()
         } else if fires, let index = tracked.keyIndex {
@@ -800,6 +809,7 @@ final class KeyboardView: UIView {
             repeats: true
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.onKeyStroke?(.down, .backspace)
                 self?.onKeyPress?(.backspace)
             }
         }

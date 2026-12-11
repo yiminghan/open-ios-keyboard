@@ -28,6 +28,7 @@ final class KeyboardViewController: UIInputViewController {
         preferences: UserDefaultsInputModePreferences(defaults: KeyboardViewController.localDefaults)
     )
     private var autocomplete: Autocomplete?
+    private let keySoundPlayer = KeySoundPlayer()
     private let dockContainer = UIView()
     private let topBarContainer = UIView()
     private let keyboardView = KeyboardView()
@@ -61,17 +62,22 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView.onKeyPress = { [weak self] key in
             self?.handle(key)
         }
+        keyboardView.onKeyStroke = { [weak self] stroke, key in
+            self?.keySoundPlayer.play(stroke, keyClass: KeySoundKeyClass(key))
+        }
         keyboardView.globeMenuItems = { [weak self] in
             self?.globeMenuItems ?? []
         }
 
         keyboardView.onSelectAlternative = { [weak self] alternative in
             guard let self else { return }
+            keySoundPlayer.play(.down)
             apply(session.selectAlternative(alternative, contextBefore: contextBefore, at: now))
         }
 
         candidateBar.onSelect = { [weak self] candidate in
             guard let self else { return }
+            keySoundPlayer.play(.down)
             if session.state.candidates.isEmpty && session.state.composition == nil {
                 textDocumentProxy.insertText(candidate.text)
                 apply(session.contextDidChange(contextBefore))
@@ -82,6 +88,7 @@ final class KeyboardViewController: UIInputViewController {
 
         suggestionBar.onSelect = { [weak self] suggestion in
             guard let self else { return }
+            keySoundPlayer.play(.down)
             apply(session.selectSuggestion(suggestion, contextBefore: contextBefore, at: now))
         }
         suggestionBar.onKeepTypedWord = { [weak self] in
@@ -202,10 +209,12 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         syncWithHost()
+        keySoundPlayer.activate()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        keySoundPlayer.deactivate()
         keyboardView.dismissMenu()
         apply(session.endComposition(contextBefore: contextBefore))
     }
@@ -365,6 +374,11 @@ final class KeyboardViewController: UIInputViewController {
 
     private func syncWithHost() {
         settings = KeyboardSettings.load(from: sharedDefaults)
+        // Without Full Access the app's setting is unreadable, so the sound could never be turned off.
+        keySoundPlayer.configure(
+            sound: hasFullAccess ? settings.keySound : .off,
+            volume: settings.keySoundVolume
+        )
         if let syncedAlignment = alignmentStore.syncFromShared() {
             keyboardAlignment = syncedAlignment
         }
