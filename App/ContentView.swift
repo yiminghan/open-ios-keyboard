@@ -15,6 +15,8 @@ struct ContentView: View {
     private var keySoundRawValue = KeyboardSettings.defaultKeySound.rawValue
     @AppStorage(KeyboardSettings.Key.keySoundVolume, store: sharedDefaults)
     private var keySoundVolume = KeyboardSettings.defaultKeySoundVolume
+    @AppStorage(KeyboardSettings.Key.mechanicalKeycaps, store: sharedDefaults)
+    private var mechanicalKeycaps = KeyboardSettings.defaultMechanicalKeycaps
     @State private var text = ""
     @State private var previewPlayer = KeySoundPlayer()
     @State private var previewTask: Task<Void, Never>?
@@ -89,37 +91,43 @@ struct ContentView: View {
                 }
 
                 Section {
-                    Picker("Switch", selection: keySoundBinding) {
-                        Text(KeySound.off.displayName).tag(KeySound.off)
-                        Section("Subtle & Soft") {
-                            ForEach(KeySound.allCases.filter { $0.category == .subtle }, id: \.self) { sound in
-                                VStack(alignment: .leading) {
-                                    Text(sound.displayName)
-                                    Text(sound.summary)
+                    NavigationLink {
+                        KeySoundPickerView(
+                            selectedSound: keySoundBinding,
+                            volume: $keySoundVolume,
+                            mechanicalKeycaps: $mechanicalKeycaps,
+                            previewPlayer: previewPlayer
+                        )
+                    } label: {
+                        HStack(spacing: 14) {
+                            if let presentation = keySound.presentation {
+                                Image(presentation.imageName)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 72, height: 46)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                                    )
+                            } else {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                                        .frame(width: 72, height: 46)
+                                    Image(systemName: "speaker.slash.fill")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.secondary)
                                 }
-                                .tag(sound)
                             }
+
+                            Text(keySound.displayName)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
                         }
-                        Section("Creamy & Nutty") {
-                            ForEach(KeySound.allCases.filter { $0.category == .creamy }, id: \.self) { sound in
-                                VStack(alignment: .leading) {
-                                    Text(sound.displayName)
-                                    Text(sound.summary)
-                                }
-                                .tag(sound)
-                            }
-                        }
-                        Section("Classic Mechanical") {
-                            ForEach(KeySound.allCases.filter { $0.category == .classic }, id: \.self) { sound in
-                                VStack(alignment: .leading) {
-                                    Text(sound.displayName)
-                                    Text(sound.summary)
-                                }
-                                .tag(sound)
-                            }
-                        }
+                        .padding(.vertical, 4)
                     }
-                    .pickerStyle(.menu)
+
                     if keySound != .off {
                         HStack(spacing: 12) {
                             Slider(value: $keySoundVolume, in: 0...1) {
@@ -134,6 +142,7 @@ struct ContentView: View {
                                 }
                             }
                             .foregroundStyle(.secondary)
+                            .tint(keySound.presentation?.accentColor)
                             Button {
                                 playKeySoundPreview()
                             } label: {
@@ -141,17 +150,17 @@ struct ContentView: View {
                                     .imageScale(.large)
                             }
                             .buttonStyle(.borderless)
+                            .tint(keySound.presentation?.accentColor)
                             .accessibilityLabel("Preview switch sound")
                         }
                     }
+
+                    Toggle("Mechanical Keycaps", isOn: $mechanicalKeycaps)
+                        .tint(keySound.presentation?.accentColor)
                 } header: {
                     Text("Key Sounds")
                 } footer: {
-                    Text(
-                        keySound == .off
-                            ? "Key sounds follow the silent switch and media volume, and require Allow Full Access."
-                            : "\(keySound.summary). Key sounds follow the silent switch and media volume, and require Allow Full Access."
-                    )
+                    Text("Key sounds and keyboard style follow your selection and require Allow Full Access.")
                 }
 
                 Section {
@@ -180,14 +189,13 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("OpenKeyboard")
+            .onDisappear { previewTask?.cancel() }
             .onChange(of: autoCapitalize) { notifySettingsChanged() }
             .onChange(of: skipAllAutoCapitalization) { notifySettingsChanged() }
             .onChange(of: keyboardAlignmentRawValue) { notifySettingsChanged() }
-            .onChange(of: keySoundRawValue) {
-                notifySettingsChanged()
-                playKeySoundPreview()
-            }
+            .onChange(of: keySoundRawValue) { notifySettingsChanged() }
             .onChange(of: keySoundVolume) { notifySettingsChanged() }
+            .onChange(of: mechanicalKeycaps) { notifySettingsChanged() }
         }
     }
 

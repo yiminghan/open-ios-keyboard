@@ -29,6 +29,7 @@ final class KeyboardViewController: UIInputViewController {
     )
     private var autocomplete: Autocomplete?
     private let keySoundPlayer = KeySoundPlayer()
+    private let mechanicalChassisView = MachinedSurfaceView()
     private let dockContainer = UIView()
     private let topBarContainer = UIView()
     private let keyboardView = KeyboardView()
@@ -117,6 +118,10 @@ final class KeyboardViewController: UIInputViewController {
         leftDockButton.isHidden = true
         rightDockButton.isHidden = true
 
+        mechanicalChassisView.isUserInteractionEnabled = false
+        mechanicalChassisView.layer.cornerCurve = .continuous
+        mechanicalChassisView.isHidden = true
+
         dockContainer.translatesAutoresizingMaskIntoConstraints = false
         topBarContainer.translatesAutoresizingMaskIntoConstraints = false
         suggestionBar.translatesAutoresizingMaskIntoConstraints = false
@@ -126,8 +131,11 @@ final class KeyboardViewController: UIInputViewController {
         rightDockButton.translatesAutoresizingMaskIntoConstraints = false
         gutterView.translatesAutoresizingMaskIntoConstraints = false
 
+        view.clipsToBounds = false
+        dockContainer.clipsToBounds = false
         view.addSubview(gutterView)
         view.addSubview(dockContainer)
+        dockContainer.addSubview(mechanicalChassisView)
         dockContainer.addSubview(topBarContainer)
         topBarContainer.addSubview(suggestionBar)
         topBarContainer.addSubview(candidateBar)
@@ -229,6 +237,22 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateHorizontalEdgeInsets()
+        updateMechanicalChassisFrame()
+    }
+
+    private func updateMechanicalChassisFrame() {
+        guard let theme = keyboardView.mechanicalTheme else { return }
+        let screenWidth = view.window?.windowScene?.screen.bounds.width ?? view.bounds.width
+        let isDocked = lastOneHandedLayout?.activeAlignment != .full
+        let useSystemShell = !isDocked && (view.safeAreaInsets.bottom > 0 || view.bounds.width < screenWidth)
+        mechanicalChassisView.isHidden = useSystemShell
+        topBarContainer.overrideUserInterfaceStyle = useSystemShell ? .unspecified : (theme.isLightCase ? .light : .dark)
+        guard !useSystemShell else { return }
+        mechanicalChassisView.frame = dockContainer.bounds
+        mechanicalChassisView.layer.cornerRadius = isDocked || topBarContainer.bounds.height == 0 ? 13 : 26
+        mechanicalChassisView.layer.maskedCorners = isDocked
+            ? [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+            : [.layerMinXMinYCorner, .layerMaxXMinYCorner]
     }
 
     private func updateHorizontalEdgeInsets() {
@@ -498,7 +522,12 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         let state = session.state
+        let mechanicalTheme = settings.mechanicalKeycaps
+            ? MechanicalKeyboardTheme.theme(for: settings.keySound)
+            : nil
         keyboardView.isCompactHeight = isCompactHeight
+        keyboardView.mechanicalTheme = mechanicalTheme
+        updateMechanicalChassisAppearance(theme: mechanicalTheme)
         keyboardView.layout = state.layout
         keyboardView.alternatives = state.alternatives
         keyboardView.hitTestCharacterWeights = state.characterWeights
@@ -544,6 +573,22 @@ final class KeyboardViewController: UIInputViewController {
 
         updateOneHandedLayout(showsCandidateBar: showsTopBar, animated: false)
         updateKeysHeight(for: state)
+        updateMechanicalChassisFrame()
+    }
+
+    private func updateMechanicalChassisAppearance(theme: MechanicalKeyboardTheme?) {
+        if let theme {
+            let metal = theme.caseColor
+            mechanicalChassisView.shade([
+                metal.lightened(by: 0.13), metal.lightened(by: 0.035), metal.uiColor,
+                metal.darkened(by: 0.05), metal.darkened(by: 0.24),
+            ], at: [0, 0.018, 0.19, 0.991, 1])
+            mechanicalChassisView.layer.borderWidth = 1
+            mechanicalChassisView.layer.borderColor = theme.caseRimHighlight.uiColor.cgColor
+        } else {
+            mechanicalChassisView.isHidden = true
+            topBarContainer.overrideUserInterfaceStyle = .unspecified
+        }
     }
 }
 

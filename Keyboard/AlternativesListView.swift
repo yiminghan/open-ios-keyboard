@@ -2,6 +2,12 @@ import KeyboardCore
 import UIKit
 
 final class AlternativesListView: UIView, UIScrollViewDelegate {
+    var keycapStyle: GridKeycapStyle? {
+        didSet {
+            if keycapStyle != oldValue { updateAppearance() }
+        }
+    }
+
     enum Appearance {
         case keycap
         case grid
@@ -142,7 +148,7 @@ final class AlternativesListView: UIView, UIScrollViewDelegate {
             backgroundColor = .keycapFill
             layer.cornerRadius = 8
         case .grid:
-            backgroundColor = .gridModifierKey
+            backgroundColor = keycapStyle == nil ? .gridModifierKey : .clear
             layer.cornerRadius = 0
         }
         reload()
@@ -188,23 +194,29 @@ final class AlternativesListView: UIView, UIScrollViewDelegate {
     private func makeButton(for alternative: Candidate, showsDivider: Bool) -> UIButton {
         let button = AlternativeButton(
             appearance: appearance,
-            showsDivider: showsDivider,
+            showsDivider: showsDivider && keycapStyle == nil,
             primaryAction: UIAction { [weak self] _ in
                 self?.onSelect?(alternative)
             }
         )
+        button.accessibilityLabel = alternative.text
+        if let keycapStyle {
+            button.keycap = keycapStyle.install(in: button)
+            button.keycap?.content = .text(alternative.text, size: 17)
+            return button
+        }
         button.setTitle(alternative.text, for: .normal)
         button.setTitleColor(.label, for: .normal)
         button.setTitleColor(.secondaryLabel, for: .highlighted)
         button.titleLabel?.font = .systemFont(ofSize: 17)
         button.titleLabel?.adjustsFontSizeToFitWidth = true
         button.titleLabel?.minimumScaleFactor = 0.78
-        button.accessibilityLabel = alternative.text
         return button
     }
 }
 
 private final class AlternativeButton: UIButton {
+    var keycap: KeyView?
     private let appearance: AlternativesListView.Appearance
     private let showsDivider: Bool
     private let divider = UIView()
@@ -239,6 +251,10 @@ private final class AlternativeButton: UIButton {
 
     override var isHighlighted: Bool {
         didSet {
+            if let keycap {
+                keycap.isHighlighted = isHighlighted
+                return
+            }
             backgroundColor = switch (appearance, isHighlighted) {
             case (.grid, true): .gridHighlightedKey
             case (.keycap, true): .keycapHighlightedFill
