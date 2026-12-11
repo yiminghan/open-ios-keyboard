@@ -67,12 +67,19 @@ public struct LatinInputMethod: InputMethod, Sendable {
         let rows = (layout.pages[page] ?? []) + [KeySlot.bottomRow(pageSwitch: pageSwitch, traits: traits)]
         return InputMethodState(
             layout: KeyboardLayout(rows: rows.map { row in
-                row.map { KeySlot(styledForCurrentState($0.key), width: $0.width) }
+                row.map {
+                    KeySlot(
+                        styledForCurrentState($0.key),
+                        width: $0.width,
+                        leadingGap: $0.leadingGap,
+                        trailingGap: $0.trailingGap
+                    )
+                }
             }),
             wordSuggestions: suggestions,
             characterWeights: page == .letters ? characterWeights : [:],
-            // Reserve the bar to keep keyboard height stable as suggestions come and go.
-            reservesCandidateBar: autocomplete != nil
+            // Reserve the bar to keep keyboard height stable when autocorrection is active.
+            reservesCandidateBar: autocomplete != nil && traits.allowsAutocorrection
         )
     }
 
@@ -128,11 +135,20 @@ public struct LatinInputMethod: InputMethod, Sendable {
         case .character(let character) where shift != .off:
             key.label = .text(character.uppercased())
             key.labelSize = .medium
-        case .shift where shift != .off:
-            key.label = .symbol(shift == .locked ? "capslock.fill" : "shift.fill")
-            key.style = .character
+        case .shift:
+            if shift != .off {
+                key.label = .symbol(shift == .locked ? "capslock.fill" : "shift.fill")
+                key.accessibilityLabel = shift == .locked ? "Caps Lock" : "Shift"
+            } else {
+                key.accessibilityLabel = "Shift"
+            }
+        case .space:
+            key.label = .text("")
+            key.secondaryLabel = traits.inputModeSwitchLabel != nil ? "EN" : nil
+            key.accessibilityLabel = "Space"
         case .return:
-            key.label = .text(traits.returnKeyType.englishTitle)
+            key.label = traits.returnKeyType.latinLabel
+            key.accessibilityLabel = traits.returnKeyType.englishTitle
             key.style = traits.returnKeyType == .default ? .modifier : .prominent
         default:
             break
@@ -340,6 +356,19 @@ public struct LatinInputMethod: InputMethod, Sendable {
 }
 
 extension ReturnKeyType {
+    public var latinLabel: Key.Label {
+        switch self {
+        case .default: .symbol("return.left")
+        case .go, .next, .continue: .symbol("arrow.right")
+        case .search: .symbol("magnifyingglass")
+        case .send: .symbol("arrow.up")
+        case .done: .symbol("checkmark")
+        case .join: .text("join")
+        case .route: .text("route")
+        case .emergencyCall: .text("emergency")
+        }
+    }
+
     public var englishTitle: String {
         switch self {
         case .default: "return"

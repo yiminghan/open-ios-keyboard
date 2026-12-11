@@ -22,6 +22,16 @@ final class OneHandedBarButton: UIButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private static let contentCenterFromBottom: CGFloat = 21.5
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let imageView, bounds.height > 40 {
+            let targetY = bounds.height - Self.contentCenterFromBottom
+            imageView.center = CGPoint(x: bounds.midX, y: targetY)
+        }
+    }
+
     private func updateAppearance() {
         tintColor = isHighlighted ? .label : .secondaryLabel
         backgroundColor = isHighlighted ? UIColor.label.withAlphaComponent(0.12) : .hitTestClear

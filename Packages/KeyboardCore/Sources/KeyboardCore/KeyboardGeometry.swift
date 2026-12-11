@@ -6,6 +6,26 @@ public struct KeyFrame: Equatable, Sendable {
     public var visualFrame: CGRect
 }
 
+public struct KeyboardEdgeInsets: Equatable, Sendable {
+    public var top: CGFloat
+    public var left: CGFloat
+    public var bottom: CGFloat
+    public var right: CGFloat
+
+    public static let zero = KeyboardEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
+
+    public init(top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat) {
+        self.top = top
+        self.left = left
+        self.bottom = bottom
+        self.right = right
+    }
+
+    public init(horizontal: CGFloat, vertical: CGFloat) {
+        self.init(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
+    }
+}
+
 public struct OneHandedLayout: Equatable, Sendable {
     public var supportsAlignment: Bool
     public var activeAlignment: KeyboardAlignment
@@ -100,7 +120,7 @@ public enum KeyboardGeometry {
         for layout: KeyboardLayout,
         in size: CGSize,
         keySpacing: CGSize,
-        edgeInsets: CGSize = .zero
+        edgeInsets: KeyboardEdgeInsets
     ) -> [KeyFrame] {
         guard let metrics = GridMetrics(layout: layout, size: size, keySpacing: keySpacing, edgeInsets: edgeInsets) else {
             return []
@@ -114,13 +134,53 @@ public enum KeyboardGeometry {
         }
     }
 
+    public static func frames(
+        for layout: KeyboardLayout,
+        in size: CGSize,
+        keySpacing: CGSize,
+        edgeInsets: CGSize = .zero
+    ) -> [KeyFrame] {
+        frames(
+            for: layout,
+            in: size,
+            keySpacing: keySpacing,
+            edgeInsets: KeyboardEdgeInsets(horizontal: edgeInsets.width, vertical: edgeInsets.height)
+        )
+    }
+
+    public static func alternativesFrame(
+        for layout: KeyboardLayout,
+        in size: CGSize,
+        keySpacing: CGSize,
+        edgeInsets: KeyboardEdgeInsets
+    ) -> CGRect? {
+        guard let frame = layout.alternativesFrame,
+              let metrics = GridMetrics(layout: layout, size: size, keySpacing: keySpacing, edgeInsets: edgeInsets)
+        else { return nil }
+        return metrics.visualRect(for: frame)
+    }
+
     public static func alternativesFrame(
         for layout: KeyboardLayout,
         in size: CGSize,
         keySpacing: CGSize,
         edgeInsets: CGSize = .zero
     ) -> CGRect? {
-        guard let frame = layout.alternativesFrame,
+        alternativesFrame(
+            for: layout,
+            in: size,
+            keySpacing: keySpacing,
+            edgeInsets: KeyboardEdgeInsets(horizontal: edgeInsets.width, vertical: edgeInsets.height)
+        )
+    }
+
+    public static func symbolGridFrame(
+        for layout: KeyboardLayout,
+        in size: CGSize,
+        keySpacing: CGSize,
+        edgeInsets: KeyboardEdgeInsets
+    ) -> CGRect? {
+        guard let frame = layout.symbolGrid?.frame,
               let metrics = GridMetrics(layout: layout, size: size, keySpacing: keySpacing, edgeInsets: edgeInsets)
         else { return nil }
         return metrics.visualRect(for: frame)
@@ -132,10 +192,12 @@ public enum KeyboardGeometry {
         keySpacing: CGSize,
         edgeInsets: CGSize = .zero
     ) -> CGRect? {
-        guard let frame = layout.symbolGrid?.frame,
-              let metrics = GridMetrics(layout: layout, size: size, keySpacing: keySpacing, edgeInsets: edgeInsets)
-        else { return nil }
-        return metrics.visualRect(for: frame)
+        symbolGridFrame(
+            for: layout,
+            in: size,
+            keySpacing: keySpacing,
+            edgeInsets: KeyboardEdgeInsets(horizontal: edgeInsets.width, vertical: edgeInsets.height)
+        )
     }
 
     private struct GridMetrics {
@@ -143,25 +205,25 @@ public enum KeyboardGeometry {
         let columns: CGFloat
         let rows: CGFloat
         let keySpacing: CGSize
-        let edgeInsets: CGSize
+        let edgeInsets: KeyboardEdgeInsets
         let unitWidth: CGFloat
         let unitHeight: CGFloat
 
-        init?(layout: KeyboardLayout, size: CGSize, keySpacing: CGSize, edgeInsets: CGSize) {
+        init?(layout: KeyboardLayout, size: CGSize, keySpacing: CGSize, edgeInsets: KeyboardEdgeInsets) {
             guard layout.columns > 0, layout.rows > 0, size.width > 0, size.height > 0 else { return nil }
             self.size = size
             self.columns = CGFloat(layout.columns)
             self.rows = CGFloat(layout.rows)
             self.keySpacing = keySpacing
             self.edgeInsets = edgeInsets
-            self.unitWidth = (size.width - 2 * edgeInsets.width + keySpacing.width) / self.columns
-            self.unitHeight = (size.height - 2 * edgeInsets.height + keySpacing.height) / self.rows
+            self.unitWidth = (size.width - edgeInsets.left - edgeInsets.right + keySpacing.width) / self.columns
+            self.unitHeight = (size.height - edgeInsets.top - edgeInsets.bottom + keySpacing.height) / self.rows
         }
 
         func visualRect(for frame: CGRect) -> CGRect {
             CGRect(
-                x: edgeInsets.width + frame.minX * unitWidth,
-                y: edgeInsets.height + frame.minY * unitHeight,
+                x: edgeInsets.left + frame.minX * unitWidth,
+                y: edgeInsets.top + frame.minY * unitHeight,
                 width: max(0, frame.width * unitWidth - keySpacing.width),
                 height: max(0, frame.height * unitHeight - keySpacing.height)
             )
@@ -178,13 +240,13 @@ public enum KeyboardGeometry {
         private func touchX(for column: CGFloat) -> CGFloat {
             if column <= 0 { return 0 }
             if column >= columns { return size.width }
-            return min(max(edgeInsets.width + column * unitWidth - keySpacing.width / 2, 0), size.width)
+            return min(max(edgeInsets.left + column * unitWidth - keySpacing.width / 2, 0), size.width)
         }
 
         private func touchY(for row: CGFloat) -> CGFloat {
             if row <= 0 { return 0 }
             if row >= rows { return size.height }
-            return min(max(edgeInsets.height + row * unitHeight - keySpacing.height / 2, 0), size.height)
+            return min(max(edgeInsets.top + row * unitHeight - keySpacing.height / 2, 0), size.height)
         }
     }
 

@@ -274,9 +274,13 @@ private func key(_ action: KeyAction, in method: LatinInputMethod) throws -> Key
 
 @Test func returnKeyTakesItsLabelFromTheHost() throws {
     var method = LatinInputMethod(layout: .englishQWERTY)
-    #expect(try key(.return, in: method) == Key(action: .return, label: .text("return"), style: .modifier))
+    #expect(try key(.return, in: method) == Key(action: .return, label: .symbol("return.left"), accessibilityLabel: "return", style: .modifier))
     method.traits.returnKeyType = .search
-    #expect(try key(.return, in: method) == Key(action: .return, label: .text("search"), style: .prominent))
+    #expect(try key(.return, in: method) == Key(action: .return, label: .symbol("magnifyingglass"), accessibilityLabel: "search", style: .prominent))
+    method.traits.returnKeyType = .go
+    #expect(try key(.return, in: method) == Key(action: .return, label: .symbol("arrow.right"), accessibilityLabel: "go", style: .prominent))
+    method.traits.returnKeyType = .join
+    #expect(try key(.return, in: method) == Key(action: .return, label: .text("join"), accessibilityLabel: "join", style: .prominent))
 }
 
 @Test func typingKeyboardShowsNoCandidateBar() {

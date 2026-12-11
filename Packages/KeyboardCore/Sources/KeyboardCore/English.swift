@@ -15,29 +15,30 @@ public struct English: Language {
 }
 
 extension LatinLayout {
-    private static let modifierKeyWidth = KeySlot.Width.units(1.5)
+    private static let modifierKeyWidth = KeySlot.Width.units(1.3)
+    private static let modifierGutter = 0.2
 
     public static let englishQWERTY = LatinLayout(pages: [
         .letters: [
             characters("qwertyuiop"),
             characters("asdfghjkl"),
-            [KeySlot(.shift, width: modifierKeyWidth)]
+            [KeySlot(.shift, width: modifierKeyWidth, trailingGap: modifierGutter)]
                 + characters("zxcvbnm")
-                + [KeySlot(.backspace, width: modifierKeyWidth)],
+                + [KeySlot(.backspace, width: modifierKeyWidth, leadingGap: modifierGutter)],
         ],
         .numbers: [
             characters("1234567890"),
             characters("-/:;()$&@\""),
-            [KeySlot(.page(.symbols), width: modifierKeyWidth)]
+            [KeySlot(.page(.symbols), width: modifierKeyWidth, trailingGap: modifierGutter)]
                 + characters(".,?!'", width: .flexible)
-                + [KeySlot(.backspace, width: modifierKeyWidth)],
+                + [KeySlot(.backspace, width: modifierKeyWidth, leadingGap: modifierGutter)],
         ],
         .symbols: [
             characters("[]{}#%^*+="),
             characters("_\\|~<>€£¥•"),
-            [KeySlot(.page(.numbers), width: modifierKeyWidth)]
+            [KeySlot(.page(.numbers), width: modifierKeyWidth, trailingGap: modifierGutter)]
                 + characters(".,?!'", width: .flexible)
-                + [KeySlot(.backspace, width: modifierKeyWidth)],
+                + [KeySlot(.backspace, width: modifierKeyWidth, leadingGap: modifierGutter)],
         ],
     ])
 }

@@ -38,14 +38,14 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
     private static let digitCodes = UInt8(ascii: "1")...UInt8(ascii: "9")
     static let clearKey = "重输"
     static let punctuationKey = "，。？"
-    static let punctuation = ["，", "。", "？", "！", "、", "：", "；", "…", "～", "“", "”", "（", "）", "《", "》", "@"]
+    static let punctuation = ["，", "。", "？", "！", "、", "：", "；", "……", "～", "“", "”", "（", "）", "《", "》", "@"]
     static let symbols = [
         "$", "&", "@",
         "+", "*", "!",
         "/", "-", ":",
         "，", "？", "。",
         "！", "、", "；",
-        "…", "—", "·",
+        "……", "—", "·",
         "“", "”", "‘",
         "’", "（", "）",
         "《", "》", "【",
@@ -362,11 +362,14 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         var key = Key(.return)
         if isComposing {
             key.label = .text("确认")
+            key.accessibilityLabel = "确认"
         } else if traits.returnKeyType == .default {
             key.label = .symbol("return.left")
+            key.accessibilityLabel = "换行"
             key.style = .modifier
         } else {
             key.label = .text(traits.returnKeyType.chineseTitle)
+            key.accessibilityLabel = traits.returnKeyType.chineseTitle
             key.style = .prominent
         }
         return key
@@ -390,21 +393,45 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         let bottomLeft: Key = if traits.showsGlobeKey {
             Key(.globe)
         } else if let label = traits.inputModeSwitchLabel {
-            Self.labeled(.nextInputMode, label)
+            Key(
+                action: .nextInputMode,
+                label: .text(label),
+                labelSize: .small,
+                accessibilityLabel: label == "EN" ? "切换到英文" : "切换输入法",
+                style: .modifier
+            )
         } else {
-            Self.textKey("、", size: .small)
+            Self.textKey("、", size: .medium)
         }
         return [
             KeyPlacement(
-                Self.labeled(.page(.numbers), "123", style: activePage == .numbers ? .character : .modifier),
+                Key(
+                    action: .page(.numbers),
+                    label: .text("123"),
+                    labelSize: .small,
+                    accessibilityLabel: "数字",
+                    style: activePage == .numbers ? .active : .modifier
+                ),
                 column: 0, row: 0
             ),
             KeyPlacement(
-                Self.labeled(.page(.letters), "拼音", style: activePage == .letters ? .character : .modifier),
+                Key(
+                    action: .page(.letters),
+                    label: .text("拼音"),
+                    labelSize: .small,
+                    accessibilityLabel: "拼音",
+                    style: activePage == .letters ? .active : .modifier
+                ),
                 column: 0, row: 1
             ),
             KeyPlacement(
-                Self.labeled(.page(.symbols), "符号", style: activePage == .symbols ? .character : .modifier),
+                Key(
+                    action: .page(.symbols),
+                    label: .text("符号"),
+                    labelSize: .small,
+                    accessibilityLabel: "符号",
+                    style: activePage == .symbols ? .active : .modifier
+                ),
                 column: 0, row: 2
             ),
             KeyPlacement(bottomLeft, column: 0, row: 3),
@@ -413,16 +440,23 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
 
     private var rightColumnKeys: [KeyPlacement] {
         let middleKey: Key = if isComposing {
-            Self.labeled(.custom(Self.clearKey), Self.clearKey)
+            Key(action: .custom(Self.clearKey), label: .text(Self.clearKey), labelSize: .small, accessibilityLabel: Self.clearKey, style: .modifier)
         } else if traits.showsGlobeKey, let label = traits.inputModeSwitchLabel {
-            Self.labeled(.nextInputMode, label)
+            Key(
+                action: .nextInputMode,
+                label: .text(label),
+                labelSize: .small,
+                accessibilityLabel: label == "EN" ? "切换到英文" : "切换输入法",
+                style: .modifier
+            )
         } else if !traits.showsGlobeKey, traits.inputModeSwitchLabel == nil {
-            Self.textKey("；", size: .small)
+            Self.textKey("；", size: .medium)
         } else {
-            Self.textKey("、", size: .small)
+            Self.textKey("、", size: .medium)
         }
+        let deleteKey = Key(action: .backspace, label: .symbol("delete.left"), accessibilityLabel: "删除", style: .modifier)
         return [
-            KeyPlacement(Key(.backspace), column: Self.rightColumn, row: 0),
+            KeyPlacement(deleteKey, column: Self.rightColumn, row: 0),
             KeyPlacement(middleKey, column: Self.rightColumn, row: 1),
             KeyPlacement(returnKey, column: Self.rightColumn, row: 2, height: 2),
         ]
@@ -432,8 +466,9 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         let letters = ["abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"]
         var padKeys = [Key(
             action: .character("1"),
-            label: .text("'词"),
-            labelSize: .medium,
+            label: .text(isComposing ? "分词" : "标点"),
+            labelSize: .small,
+            accessibilityLabel: isComposing ? "分词" : "常用标点",
             style: .character
         )]
         padKeys += letters.enumerated().map { index, letters in
@@ -451,10 +486,25 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         }
         keys += [
             KeyPlacement(
-                Key(action: .custom(Self.punctuationKey), label: .text(", 。 ?"), labelSize: .small, style: .character),
+                Key(
+                    action: .custom(Self.punctuationKey),
+                    label: .text("，。？"),
+                    labelSize: .small,
+                    accessibilityLabel: "常用标点",
+                    style: isPickingPunctuation ? .active : .character
+                ),
                 column: 1, row: 3
             ),
-            KeyPlacement(Self.labeled(.space, "空格"), column: 2, row: 3, width: 2),
+            KeyPlacement(
+                Key(
+                    action: .space,
+                    label: .text("空格"),
+                    labelSize: .small,
+                    accessibilityLabel: isComposing ? "确认首选候选词" : "空格",
+                    style: .character
+                ),
+                column: 2, row: 3, width: 2
+            ),
         ]
         keys += rightColumnKeys
 
@@ -471,7 +521,10 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         keys += [
             KeyPlacement(Self.textKey(".", size: .large, style: .character), column: 1, row: 3),
             KeyPlacement(Self.textKey("0", size: .large, style: .character), column: 2, row: 3),
-            KeyPlacement(Self.labeled(.space, "空格"), column: 3, row: 3),
+            KeyPlacement(
+                Key(action: .space, label: .text("空格"), labelSize: .small, accessibilityLabel: "空格", style: .character),
+                column: 3, row: 3
+            ),
         ]
         keys += rightColumnKeys
         return KeyboardLayout(columns: Self.columns, rows: 4, keys: keys, style: .grid)

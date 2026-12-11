@@ -60,29 +60,30 @@ public struct KeyboardLayout: Hashable, Sendable {
         var keys: [KeyPlacement] = []
         for (rowIndex, row) in rows.enumerated() {
             let fixedUnits = row.reduce(0.0) { total, slot in
-                if case .units(let units) = slot.width { total + units } else { total }
+                let keyWidth: Double = if case .units(let units) = slot.width { units } else { 0 }
+                return total + keyWidth + slot.leadingGap + slot.trailingGap
             }
             let flexibleKeyCount = row.count { $0.width == .flexible }
             let unusedRowUnits = max(0, unitsPerRow - fixedUnits)
             let unitsPerFlexibleKey = flexibleKeyCount > 0 ? unusedRowUnits / Double(flexibleKeyCount) : 0
 
             var column = flexibleKeyCount > 0 ? 0 : unusedRowUnits / 2
-            for (index, slot) in row.enumerated() {
+            var frames: [CGRect] = []
+            frames.reserveCapacity(row.count)
+            for slot in row {
                 let units: Double = switch slot.width {
                 case .units(let units): units
                 case .flexible: unitsPerFlexibleKey
                 }
-                let frame = CGRect(x: column, y: Double(rowIndex), width: units, height: 1)
-                column += units
-
-                var touchFrame = frame
-                if index == 0 {
-                    touchFrame.size.width = touchFrame.maxX
-                    touchFrame.origin.x = 0
-                }
-                if index == row.count - 1 {
-                    touchFrame.size.width = unitsPerRow - touchFrame.minX
-                }
+                column += slot.leadingGap
+                frames.append(CGRect(x: column, y: Double(rowIndex), width: units, height: 1))
+                column += units + slot.trailingGap
+            }
+            for (index, slot) in row.enumerated() {
+                let frame = frames[index]
+                let touchMinX = index == 0 ? 0 : (frames[index - 1].maxX + frame.minX) / 2
+                let touchMaxX = index == row.count - 1 ? unitsPerRow : (frame.maxX + frames[index + 1].minX) / 2
+                let touchFrame = CGRect(x: touchMinX, y: Double(rowIndex), width: max(0, touchMaxX - touchMinX), height: 1)
                 keys.append(KeyPlacement(slot.key, frame: frame, touchFrame: touchFrame))
             }
         }
@@ -110,12 +111,13 @@ extension KeySlot {
         if traits.showsGlobeKey {
             switchKeys.append(Key(.globe))
         }
-        // A third switch key takes additional room from the flexible space bar.
+        // A third switch key trims return from 2.5u to 2.0u so space stays 5.0u wide.
         let sharedSwitchWidthInUnits = 2.5
         let switchWidthInUnits = switchKeys.count <= 2 ? sharedSwitchWidthInUnits / Double(switchKeys.count) : 1
+        let returnWidthInUnits = switchKeys.count <= 2 ? 2.5 : 2.0
         return switchKeys.map { KeySlot($0, width: .units(switchWidthInUnits)) } + [
             KeySlot(.space, width: .flexible),
-            KeySlot(.return, width: .units(2.5)),
+            KeySlot(.return, width: .units(returnWidthInUnits)),
         ]
     }
 }

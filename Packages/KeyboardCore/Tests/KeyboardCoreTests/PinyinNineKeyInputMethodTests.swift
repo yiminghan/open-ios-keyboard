@@ -313,7 +313,7 @@ private func keysAndAlternativesTileTheKeyboard(_ layout: KeyboardLayout) -> Boo
     let five = try #require(typist.key(.character("5")))
     #expect(five.label == .text("jkl"))
     #expect(typist.key(.character("9"))?.label == .text("wxyz"))
-    #expect(typist.key(.character("1"))?.label == .text("'词"))
+    #expect(typist.key(.character("1"))?.label == .text("标点"))
     for action in [KeyAction.backspace, .space, .return, .page(.numbers), .page(.letters), .page(.symbols)] {
         #expect(typist.key(action) != nil)
     }
@@ -328,7 +328,7 @@ private func keysAndAlternativesTileTheKeyboard(_ layout: KeyboardLayout) -> Boo
     #expect(numbers.frame == CGRect(x: 0, y: 0, width: 1, height: 1))
     #expect(letters.frame == CGRect(x: 0, y: 1, width: 1, height: 1))
     #expect(symbols.frame == CGRect(x: 0, y: 2, width: 1, height: 1))
-    #expect(letters.key.style == .character)
+    #expect(letters.key.style == .active)
     #expect(numbers.key.style == .modifier)
     #expect(symbols.key.style == .modifier)
 
@@ -378,7 +378,7 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
     #expect(typist.key(.page(.symbols)) == nil)
     #expect(typist.key(.custom(PinyinNineKeyInputMethod.clearKey)) != nil)
     #expect(typist.key(.return)?.label == .text("确认"))
-    #expect(typist.key(.character("1"))?.label == .text("'词"))
+    #expect(typist.key(.character("1"))?.label == .text("分词"))
     let frame = try #require(KeyboardGeometry.alternativesFrame(for: composing, in: size, keySpacing: .zero))
     #expect(frame == CGRect(x: 0, y: 0, width: 78, height: 216))
 

@@ -5,37 +5,50 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
     struct Model: Equatable {
         var composingText: String?
         var candidates: [Candidate] = []
+        var emphasizesLeadingCandidate = false
+        var isSubtle = false
     }
 
     var model = Model() {
         didSet {
             guard model != oldValue else { return }
-            reload(candidatesChanged: model.candidates != oldValue.candidates)
+            reload(
+                candidatesChanged: model.candidates != oldValue.candidates || model.isSubtle != oldValue.isSubtle,
+                emphasisChanged: model.emphasizesLeadingCandidate != oldValue.emphasizesLeadingCandidate
+            )
         }
     }
 
     var onSelect: ((Candidate) -> Void)?
 
-    private static let minItemWidth: CGFloat = 40
+    private static let minItemWidth: CGFloat = 44
     private static let itemHorizontalPadding: CGFloat = 20
+    private static let maxComposingWidth: CGFloat = 104
+    private static let contentCenterFromBottom: CGFloat = 21.5
 
     private let composingLabel = UILabel()
+    private let collectionContainer = UIView()
     private let collectionView: UICollectionView
+    private let fadeMaskLayer = CAGradientLayer()
+    private var composingMaxWidthConstraint: NSLayoutConstraint?
+    private var rowTopConstraint: NSLayoutConstraint?
+    private var lastLayoutHeight: CGFloat = 0
 
     override init(frame: CGRect) {
         let flowLayout = UICollectionViewFlowLayout()
         flowLayout.scrollDirection = .horizontal
-        flowLayout.minimumLineSpacing = 0
-        flowLayout.minimumInteritemSpacing = 0
+        flowLayout.minimumLineSpacing = 2
+        flowLayout.minimumInteritemSpacing = 2
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: flowLayout)
         super.init(frame: frame)
         backgroundColor = .hitTestClear
         clipsToBounds = true
 
-        composingLabel.font = .systemFont(ofSize: 15)
+        composingLabel.font = .systemFont(ofSize: 15, weight: .medium)
         composingLabel.textColor = .secondaryLabel
+        composingLabel.lineBreakMode = .byTruncatingHead
         composingLabel.setContentHuggingPriority(.required, for: .horizontal)
-        composingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        composingLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         composingLabel.isHidden = true
 
         collectionView.backgroundColor = .clear
@@ -51,19 +64,38 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
             collectionView.rightEdgeEffect.isHidden = true
         }
 
-        let row = UIStackView(arrangedSubviews: [composingLabel, collectionView])
+        collectionContainer.backgroundColor = .clear
+        collectionView.translatesAutoresizingMaskIntoConstraints = false
+        collectionContainer.addSubview(collectionView)
+        NSLayoutConstraint.activate([
+            collectionView.leadingAnchor.constraint(equalTo: collectionContainer.leadingAnchor),
+            collectionView.trailingAnchor.constraint(equalTo: collectionContainer.trailingAnchor),
+            collectionView.topAnchor.constraint(equalTo: collectionContainer.topAnchor),
+            collectionView.bottomAnchor.constraint(equalTo: collectionContainer.bottomAnchor),
+        ])
+
+        fadeMaskLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        fadeMaskLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        fadeMaskLayer.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+
+        let row = UIStackView(arrangedSubviews: [composingLabel, collectionContainer])
         row.axis = .horizontal
         row.spacing = 8
         row.isLayoutMarginsRelativeArrangement = true
-        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 0)
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
         addSubview(row)
 
+        let maxComposing = composingLabel.widthAnchor.constraint(lessThanOrEqualToConstant: Self.maxComposingWidth)
+        let rowTop = row.topAnchor.constraint(equalTo: topAnchor)
+        self.composingMaxWidthConstraint = maxComposing
+        self.rowTopConstraint = rowTop
         row.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: leadingAnchor),
             row.trailingAnchor.constraint(equalTo: trailingAnchor),
-            row.topAnchor.constraint(equalTo: topAnchor),
+            rowTop,
             row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            maxComposing,
         ])
     }
 
@@ -72,18 +104,77 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func reload(candidatesChanged: Bool) {
-        composingLabel.text = model.composingText
-        composingLabel.isHidden = model.composingText?.isEmpty ?? true
-        guard candidatesChanged else { return }
-        collectionView.reloadData()
-        collectionView.contentOffset = .zero
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // Align row content center with SuggestionBar (21.5pt above bottom in a 47pt bar).
+        let topOffset: CGFloat = bounds.height > 40 ? max(0, bounds.height - Self.contentCenterFromBottom * 2) : 0
+        if rowTopConstraint?.constant != topOffset {
+            rowTopConstraint?.constant = topOffset
+        }
+        composingMaxWidthConstraint?.constant = min(Self.maxComposingWidth, max(60, bounds.width * 0.28))
+        if abs(bounds.height - lastLayoutHeight) > 0.5 {
+            lastLayoutHeight = bounds.height
+            collectionView.collectionViewLayout.invalidateLayout()
+        }
+        updateFadeMask()
     }
 
-    private static func title(for candidate: Candidate) -> NSAttributedString {
+    private func reload(candidatesChanged: Bool, emphasisChanged: Bool) {
+        composingLabel.text = model.composingText
+        composingLabel.isHidden = model.composingText?.isEmpty ?? true
+        if candidatesChanged {
+            collectionView.reloadData()
+            collectionView.contentOffset = .zero
+            collectionView.layoutIfNeeded()
+        } else if emphasisChanged, !model.candidates.isEmpty {
+            let offset = collectionView.contentOffset
+            let first = IndexPath(item: 0, section: 0)
+            collectionView.collectionViewLayout.invalidateLayout()
+            collectionView.reconfigureItems(at: [first])
+            collectionView.contentOffset = offset
+        }
+        updateFadeMask()
+    }
+
+    private func updateFadeMask() {
+        let width = collectionContainer.bounds.width
+        let height = collectionContainer.bounds.height
+        let hasMoreRight = width > 0
+            && collectionView.contentSize.width > width + 2
+            && collectionView.contentOffset.x + width < collectionView.contentSize.width - 2
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if hasMoreRight {
+            let fadeStart = max(0, (width - 14) / width)
+            fadeMaskLayer.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            fadeMaskLayer.locations = [0, NSNumber(value: Double(fadeStart)), 1]
+            collectionContainer.layer.mask = fadeMaskLayer
+        } else {
+            collectionContainer.layer.mask = nil
+        }
+        CATransaction.commit()
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateFadeMask()
+    }
+
+    private static let cjkPunctuationMarks: Set<String> = [
+        "，", "。", "？", "！", "、", "：", "；", "……", "…", "～", "“", "”", "‘", "’", "（", "）", "《", "》", "—", "·",
+    ]
+
+    private static func title(for candidate: Candidate, emphasized: Bool, subtle: Bool) -> NSAttributedString {
+        let weight: UIFont.Weight = emphasized ? .medium : .regular
+        let font: UIFont = cjkPunctuationMarks.contains(candidate.text)
+            ? KeyView.cjkPunctuationFont(ofSize: 19, weight: weight)
+            : .systemFont(ofSize: 19, weight: weight)
+        let color: UIColor = subtle ? .suggestionText : .label
         let title = NSMutableAttributedString(
             string: candidate.text,
-            attributes: [.font: UIFont.systemFont(ofSize: 20), .foregroundColor: UIColor.label]
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+            ]
         )
         if let annotation = candidate.annotation {
             title.append(NSAttributedString(
@@ -108,7 +199,15 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
         )
         if let cell = cell as? CandidateCell, model.candidates.indices.contains(indexPath.item) {
             let candidate = model.candidates[indexPath.item]
-            cell.label.attributedText = Self.title(for: candidate)
+            let isLeading = indexPath.item == 0 && model.emphasizesLeadingCandidate
+            let attributed = Self.title(for: candidate, emphasized: isLeading, subtle: model.isSubtle)
+            cell.label.attributedText = attributed
+            if candidate.annotation == nil && Self.cjkPunctuationMarks.contains(candidate.text),
+               let font = attributed.attribute(.font, at: 0, effectiveRange: nil) as? UIFont {
+                cell.opticalOffset = KeyView.opticalGlyphCenterOffset(for: candidate.text, font: font)
+            } else {
+                cell.opticalOffset = .zero
+            }
             cell.accessibilityLabel = candidate.text
         }
         return cell
@@ -120,11 +219,23 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
         sizeForItemAt indexPath: IndexPath
     ) -> CGSize {
         guard model.candidates.indices.contains(indexPath.item) else { return .zero }
+        let height = max(1, collectionView.bounds.height)
+        // Spread the idle quick-punctuation strip evenly so all 8 marks fit without clipping on 393pt+ screens.
+        if model.isSubtle, !model.candidates.isEmpty, collectionView.bounds.width > 0 {
+            let spacing = (collectionViewLayout as? UICollectionViewFlowLayout)?.minimumInteritemSpacing ?? 0
+            let totalSpacing = spacing * CGFloat(max(0, model.candidates.count - 1))
+            let equalWidth = floor((collectionView.bounds.width - totalSpacing) / CGFloat(model.candidates.count))
+            if equalWidth >= 36 {
+                return CGSize(width: equalWidth, height: height)
+            }
+        }
+        let isLeading = indexPath.item == 0 && model.emphasizesLeadingCandidate
         let width = max(
             Self.minItemWidth,
-            ceil(Self.title(for: model.candidates[indexPath.item]).size().width) + Self.itemHorizontalPadding
+            ceil(Self.title(for: model.candidates[indexPath.item], emphasized: isLeading, subtle: model.isSubtle).size().width)
+                + Self.itemHorizontalPadding
         )
-        return CGSize(width: width, height: max(1, collectionView.bounds.height))
+        return CGSize(width: width, height: height)
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -137,12 +248,22 @@ private final class CandidateCell: UICollectionViewCell {
     static let reuseIdentifier = "candidate"
 
     let label = UILabel()
+    var opticalOffset: CGPoint = .zero {
+        didSet {
+            guard opticalOffset != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
+    private let highlightPill = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        highlightPill.layer.cornerRadius = 8
+        highlightPill.layer.cornerCurve = .continuous
+        highlightPill.backgroundColor = .clear
+        contentView.addSubview(highlightPill)
+
         label.textAlignment = .center
-        label.frame = contentView.bounds
-        label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(label)
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -153,7 +274,17 @@ private final class CandidateCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        highlightPill.frame = contentView.bounds.insetBy(dx: 1, dy: 5)
+        label.frame = contentView.bounds.offsetBy(dx: opticalOffset.x, dy: opticalOffset.y)
+    }
+
     override var isHighlighted: Bool {
-        didSet { label.alpha = isHighlighted ? 0.4 : 1 }
+        didSet {
+            highlightPill.backgroundColor = isHighlighted
+                ? UIColor.label.withAlphaComponent(0.12)
+                : .clear
+        }
     }
 }
