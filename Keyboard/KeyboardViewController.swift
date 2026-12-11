@@ -253,7 +253,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private var barHeight: CGFloat {
-        isCompactHeight ? 36 : 47
+        if session.activeMode.language.id == Self.chineseID {
+            return isCompactHeight ? 32 : 38
+        }
+        return isCompactHeight ? 36 : 47
     }
 
     private func rowHeight(forDockedWidth width: CGFloat) -> CGFloat {
@@ -485,6 +488,7 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView.layout = state.layout
         keyboardView.alternatives = state.alternatives
         keyboardView.hitTestCharacterWeights = state.characterWeights
+        candidateBar.bottomVisualGap = keyboardView.topEdgeInset
 
         let showsTopBar = shouldShowTopBar(for: state, allowsAutocorrection: allowsAutocorrection)
         let isChineseMode = session.activeMode.language.id == Self.chineseID

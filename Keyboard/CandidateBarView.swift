@@ -21,6 +21,14 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
 
     var onSelect: ((Candidate) -> Void)?
 
+    /// Visual gap between the bar's bottom edge and the keyboard grid below so content centers in the full top band.
+    var bottomVisualGap: CGFloat = 0 {
+        didSet {
+            guard abs(bottomVisualGap - oldValue) > 0.01 else { return }
+            setNeedsLayout()
+        }
+    }
+
     private static let minItemWidth: CGFloat = 44
     private static let itemHorizontalPadding: CGFloat = 20
     private static let maxComposingWidth: CGFloat = 104
@@ -106,8 +114,12 @@ final class CandidateBarView: UIView, UICollectionViewDataSource, UICollectionVi
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // Align row content center with SuggestionBar (21.5pt above bottom in a 47pt bar).
-        let topOffset: CGFloat = bounds.height > 40 ? max(0, bounds.height - Self.contentCenterFromBottom * 2) : 0
+        // Align with OneHandedBarButton (21.5pt above bottom) in tall wide-screen bars; otherwise center in [barTop, gridTop].
+        let topOffset: CGFloat = if bounds.height > 40 {
+            max(0, bounds.height - Self.contentCenterFromBottom * 2)
+        } else {
+            min(bottomVisualGap, max(0, bounds.height - 28))
+        }
         if rowTopConstraint?.constant != topOffset {
             rowTopConstraint?.constant = topOffset
         }
@@ -276,7 +288,8 @@ private final class CandidateCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        highlightPill.frame = contentView.bounds.insetBy(dx: 1, dy: 5)
+        let pillInsetY: CGFloat = min(5, max(2, (contentView.bounds.height - 30) / 2))
+        highlightPill.frame = contentView.bounds.insetBy(dx: 1, dy: pillInsetY)
         label.frame = contentView.bounds.offsetBy(dx: opticalOffset.x, dy: opticalOffset.y)
     }
 
