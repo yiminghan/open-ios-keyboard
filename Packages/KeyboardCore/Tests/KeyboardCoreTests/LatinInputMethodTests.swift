@@ -510,10 +510,14 @@ private struct SuggestingTypist {
     var text = ""
     var time = 0.0
 
-    init(words: [String] = ["the", "that's", "hello", "help", "say"]) {
+    init(autocomplete: Autocomplete) {
         method.traits.autocapitalization = .none
-        method.autocomplete = Autocomplete(words: words)
+        method.autocomplete = autocomplete
         send(.contextChanged)
+    }
+
+    init(words: [String] = ["the", "that's", "hello", "help", "say"]) {
+        self.init(autocomplete: Autocomplete(words: words))
     }
 
     mutating func type(_ string: String) {
@@ -579,4 +583,148 @@ private struct SuggestingTypist {
     #expect(typist.text == "teh ")
     #expect(typist.method.state.wordSuggestions == nil)
     #expect(typist.method.state.characterWeights.isEmpty)
+}
+
+@Test func backspaceUndoesCorrectionAndSavesOriginalWord() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("fyold ")
+    #expect(typist.text == "fold ")
+
+    typist.send(.key(.backspace))
+    #expect(typist.text == "fyold")
+    #expect(typist.method.autocomplete?.userWords == ["fyold"])
+    #expect(typist.method.state.wordSuggestions?.autocorrection == nil)
+
+    typist.type(" ")
+    #expect(typist.text == "fyold ")
+    #expect(typist.method.state.wordSuggestions?.userWordAction == .remove("fyold"))
+
+    typist.type("fyold ")
+    #expect(typist.text == "fyold fyold ")
+
+    typist.type("fyo")
+    #expect(typist.method.state.wordSuggestions?.words.first == "fyold")
+}
+
+@Test func undoSavedWordSurvivesExternalContextChange() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("fyold ")
+    #expect(typist.text == "fold ")
+    typist.send(.key(.backspace))
+    #expect(typist.text == "fyold")
+
+    // Submitting a message clears the field without typing a trailing space.
+    typist.replaceHostTextSilently(with: "")
+    typist.send(.contextChanged)
+    #expect(typist.method.autocomplete?.userWords == ["fyold"])
+
+    typist.type("fyold ")
+    #expect(typist.text == "fyold ")
+}
+
+@Test func editingRevertedWordRollsBackTentativelySavedWord() {
+    var backspaceTypist = SuggestingTypist(autocomplete: Autocomplete.english)
+    backspaceTypist.type("fyold ")
+    #expect(backspaceTypist.text == "fold ")
+    backspaceTypist.send(.key(.backspace))
+    #expect(backspaceTypist.method.autocomplete?.userWords == ["fyold"])
+    backspaceTypist.send(.key(.backspace))
+    #expect(backspaceTypist.text == "fyol")
+    #expect(backspaceTypist.method.autocomplete?.userWords == [])
+
+    var extendTypist = SuggestingTypist(autocomplete: Autocomplete.english)
+    extendTypist.type("fyold ")
+    extendTypist.send(.key(.backspace))
+    #expect(extendTypist.method.autocomplete?.userWords == ["fyold"])
+    extendTypist.type("s")
+    #expect(extendTypist.text == "fyolds")
+    #expect(extendTypist.method.autocomplete?.userWords == [])
+
+    var suggestionTypist = SuggestingTypist(autocomplete: Autocomplete.english)
+    suggestionTypist.type("fyold ")
+    suggestionTypist.send(.key(.backspace))
+    #expect(suggestionTypist.method.autocomplete?.userWords == ["fyold"])
+    suggestionTypist.send(.suggestion("fold"))
+    #expect(suggestionTypist.text == "fold ")
+    #expect(suggestionTypist.method.autocomplete?.userWords == [])
+}
+
+@Test func keepingTypedWordFromBarSavesOriginalWord() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("fuld")
+    #expect(typist.method.state.wordSuggestions?.autocorrection
+        == WordSuggestions.Autocorrection(typed: "fuld", replacement: "fold"))
+    typist.send(.keepTypedWord)
+    #expect(typist.text == "fuld ")
+    #expect(typist.method.autocomplete?.userWords == ["fuld"])
+    #expect(typist.method.state.wordSuggestions?.userWordAction == .remove("fuld"))
+
+    typist.type("fuld ")
+    #expect(typist.text == "fuld fuld ")
+}
+
+@Test func undoingKnownWordCorrectionDoesNotAddUserWord() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("cant ")
+    #expect(typist.text == "can't ")
+    typist.send(.key(.backspace))
+    #expect(typist.text == "cant")
+    #expect(typist.method.autocomplete?.userWords == [])
+    typist.type(" ")
+    #expect(typist.text == "cant ")
+    #expect(typist.method.autocomplete?.userWords == [])
+}
+
+@Test func backspaceUndoesPunctuationAndReturnCorrectionsAndSavesWord() {
+    var punctuationTypist = SuggestingTypist(autocomplete: Autocomplete.english)
+    punctuationTypist.type("fyold")
+    punctuationTypist.send(.key(.page(.numbers)))
+    punctuationTypist.send(.key(.character(".")))
+    #expect(punctuationTypist.text == "fold.")
+    punctuationTypist.send(.key(.backspace))
+    #expect(punctuationTypist.text == "fyold")
+    #expect(punctuationTypist.method.autocomplete?.userWords == ["fyold"])
+    punctuationTypist.send(.key(.page(.numbers)))
+    punctuationTypist.send(.key(.character("!")))
+    #expect(punctuationTypist.text == "fyold!")
+    #expect(punctuationTypist.method.autocomplete?.userWords == ["fyold"])
+    #expect(punctuationTypist.method.state.wordSuggestions?.userWordAction == .remove("fyold"))
+
+    var returnTypist = SuggestingTypist(autocomplete: Autocomplete.english)
+    returnTypist.type("fuld")
+    returnTypist.send(.key(.return))
+    #expect(returnTypist.text == "fold\n")
+    returnTypist.send(.key(.backspace))
+    #expect(returnTypist.text == "fuld")
+    #expect(returnTypist.method.autocomplete?.userWords == ["fuld"])
+    returnTypist.send(.key(.return))
+    #expect(returnTypist.text == "fuld\n")
+    #expect(returnTypist.method.autocomplete?.userWords == ["fuld"])
+}
+
+@Test func removingAutoSavedWordReEnablesAutocorrection() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("fyold ")
+    #expect(typist.text == "fold ")
+    typist.send(.key(.backspace))
+    typist.type(" ")
+    #expect(typist.text == "fyold ")
+    #expect(typist.method.autocomplete?.userWords == ["fyold"])
+
+    typist.method.autocomplete?.removeUserWord("fyold")
+    typist.type("fyold ")
+    #expect(typist.text == "fyold fold ")
+}
+
+@Test func shiftBeforeUndoBackspaceStillRevertsAndSavesWord() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("fyold ")
+    #expect(typist.text == "fold ")
+    typist.send(.key(.shift))
+    typist.send(.key(.backspace))
+    #expect(typist.text == "fyold")
+    #expect(typist.method.autocomplete?.userWords == ["fyold"])
+    typist.type(" ")
+    #expect(typist.text == "fyold ")
+    #expect(typist.method.autocomplete?.userWords == ["fyold"])
 }

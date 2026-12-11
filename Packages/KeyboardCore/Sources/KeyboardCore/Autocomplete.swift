@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// Completes and corrects the current word only: no next-word prediction or learning from typing.
+/// Completes and corrects the current word only: no next-word prediction.
 public struct Autocomplete: Sendable {
     public enum UserWordAction: Equatable, Sendable {
         case add(String)
@@ -235,9 +235,11 @@ public struct Autocomplete: Sendable {
         return !entries.entries(for: key).isEmpty || userWord(matching: key) != nil
     }
 
-    public mutating func addUserWord(_ word: String) {
-        guard !contains(word) else { return }
+    @discardableResult
+    public mutating func addUserWord(_ word: String) -> Bool {
+        guard Self.isValidUserWord(word), !contains(word) else { return false }
         userWords.append(word)
+        return true
     }
 
     public mutating func removeUserWord(_ word: String) {
@@ -361,9 +363,17 @@ public struct Autocomplete: Sendable {
         word == typed || straighteningApostrophes(word) == straighteningApostrophes(typed)
     }
 
-    private static func isWordCharacter(_ character: Character) -> Bool {
+    static func isWordCharacter(_ character: Character) -> Bool {
         character.isLetter || apostrophes.contains(character)
     }
+
+    private static func isValidUserWord(_ word: String) -> Bool {
+        word.count > 1 && word.allSatisfy(isWordCharacter)
+    }
+
+    private static let plainVowels: Set<UInt8> = [
+        UInt8(ascii: "a"), UInt8(ascii: "e"), UInt8(ascii: "i"), UInt8(ascii: "o"), UInt8(ascii: "u"),
+    ]
 
     private static let apostrophes: Set<Character> = ["'", "’"]
     private static let openingPunctuation: Set<Character> = ["\"", "'", "(", "[", "{", "“", "‘"]
@@ -431,12 +441,16 @@ extension Autocomplete {
         static let swappedLetters = 0.6
         static let missingLetter = 0.9
         static let adjacentExtraLetter = 0.9
-        /// Rarely a slip; more often an inflection or compound ("learnt", "hedgehogs").
-        static let unrelatedExtraLetter = 1.75
+        /// Brushing an unrelated key mid-word ("fyold" -> "fold") is a real thumb slip.
+        static let interiorExtraLetter = 1.15
+        /// At word edges, an unrelated extra letter is more often an inflection ("learnt", "hedgehogs").
+        static let edgeExtraLetter = 1.80
         /// Keeps slang like "ofc" from becoming "of".
         static let shortWordTrailingExtraLetterPenalty = 0.4
         static let wrongLetterPerKey = 0.7
-        static let wrongLetterMax = 1.6
+        static let wrongLetterMax = 1.8
+        /// Vowel confusion ("fuld" -> "fold", "definately" -> "definitely") spans wider key distances.
+        static let wrongVowelMax = 1.05
         static let firstLetterPenalty = 0.4
         /// Small, so a contraction ranks just behind an otherwise equally likely plain word.
         static let missingApostrophe = 0.05
@@ -448,14 +462,19 @@ extension Autocomplete {
         }
 
         static func maxScore(forLength length: Int) -> Double {
-            min(0.25 + 0.45 * Double(length), 3)
+            switch length {
+            case ...3: 0.25 + 0.45 * Double(length)
+            case 4: 2.75
+            case 5: 2.90
+            default: 3.00
+            }
         }
     }
 
     private static let minLengthForOneMistake = 3
     private static let minLengthForTwoMistakes = 4
     private static let maxLengthForTwoMistakes = 16
-    private static let autoReplaceMaxRank = 2_500
+    private static let autoReplaceMaxRank = 12_000
 
     private func corrections(for typed: Substring, in contextBefore: String) -> Corrections {
         guard !typed.isEmpty, Self.isStandaloneWord(typed, in: contextBefore) else { return .none }
@@ -597,7 +616,8 @@ extension Autocomplete {
                         ? Cost.shortWordTrailingExtraLetterPenalty : 0
                     cost = Cost.adjacentExtraLetter + shortTrailing
                 } else {
-                    cost = Cost.unrelatedExtraLetter
+                    let isEdge = index == 0 || index == typed.count - 1
+                    cost = isEdge ? Cost.edgeExtraLetter : Cost.interiorExtraLetter
                 }
             }
             body(candidate, cost + firstLetterPenalty(at: index))
@@ -651,9 +671,12 @@ extension Autocomplete {
                         + firstLetterPenalty(at: first)
                     for secondLetter in neighbors(of: typed[second]) {
                         candidate[second] = secondLetter
-                        // A doubled letter on the wrong key ("gppd") is one slip made twice.
-                        let isSameSlip = second == first + 1 && typed[first] == typed[second]
-                            && firstLetter == secondLetter
+                        // An exact doubled letter on the wrong key ("gppd") is one slip made twice;
+                        // longer runs like "brrr" are deliberate.
+                        let isExactDouble = second == first + 1 && typed[first] == typed[second]
+                            && (first == 0 || typed[first - 1] != typed[first])
+                            && (second + 1 == typed.count || typed[second + 1] != typed[second])
+                        let isSameSlip = isExactDouble && firstLetter == secondLetter
                         let secondCost = isSameSlip
                             ? Cost.repeatedLetter
                             : wrongLetterCost(typed[second], insteadOf: secondLetter)
@@ -682,7 +705,10 @@ extension Autocomplete {
     }
 
     private static func wrongLetterCost(_ typed: UInt8, insteadOf meant: UInt8) -> Double {
-        min(Cost.wrongLetterPerKey * keyDistance(from: typed, to: meant), Cost.wrongLetterMax)
+        let cap = plainVowels.contains(typed) && plainVowels.contains(meant)
+            ? Cost.wrongVowelMax
+            : Cost.wrongLetterMax
+        return min(Cost.wrongLetterPerKey * keyDistance(from: typed, to: meant), cap)
     }
 
     private static func keyDistance(from first: UInt8, to second: UInt8) -> Double {

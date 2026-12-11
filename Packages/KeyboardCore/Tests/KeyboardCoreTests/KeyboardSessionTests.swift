@@ -385,3 +385,44 @@ private struct TwoChineseTypes: Language {
     session.setAutocomplete(nil, forLanguage: "en")
     #expect(session.state.wordSuggestions == nil)
 }
+
+@Test func undoingCorrectionSavesWordAcrossModeSwitchesAndNotifiesObserver() {
+    let session = KeyboardSession(
+        registry: InputModeRegistry(languages: [English(), FakeChinese()]),
+        traits: HostTraits(autocapitalization: .none)
+    )
+    var savedUpdates: [(String, [String])] = []
+    session.onUserWordsDidChange = { languageID, words in
+        savedUpdates.append((languageID, words))
+    }
+    session.setAutocomplete(Autocomplete.english, forLanguage: "en")
+    let typist = Typist(session)
+
+    typist.type("fyold ")
+    #expect(typist.host.text == "fold ")
+    typist.press(.backspace)
+    #expect(typist.host.text == "fyold")
+    #expect(savedUpdates.count == 1)
+    #expect(savedUpdates[0].0 == "en")
+    #expect(savedUpdates[0].1 == ["fyold"])
+
+    // Editing the restored word rolls back the save and notifies the observer.
+    typist.press(.backspace)
+    #expect(typist.host.text == "fyol")
+    #expect(savedUpdates.count == 2)
+    #expect(savedUpdates[1].1 == [])
+
+    // Revert and finish with space: word stays saved across mode switches.
+    typist.type("d ")
+    #expect(typist.host.text == "fold ")
+    typist.press(.backspace)
+    #expect(typist.host.text == "fyold")
+    typist.press(.space)
+    #expect(typist.host.text == "fyold ")
+    #expect(savedUpdates.last?.1 == ["fyold"])
+
+    typist.host.apply(session.activate(fakePinyin, contextBefore: typist.host.text))
+    typist.host.apply(session.activate(english, contextBefore: typist.host.text))
+    typist.type("fyold ")
+    #expect(typist.host.text == "fyold fyold ")
+}

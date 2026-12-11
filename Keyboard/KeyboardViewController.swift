@@ -86,6 +86,11 @@ final class KeyboardViewController: UIInputViewController {
         suggestionBar.onPromptTap = { [weak self] in
             self?.performUserWordAction()
         }
+        session.onUserWordsDidChange = { [weak self] languageID, userWords in
+            guard let self, languageID == Self.englishID else { return }
+            autocomplete?.userWords = userWords
+            Self.localDefaults.set(userWords, forKey: Self.userWordsKey)
+        }
         #if DEBUG
         suggestionBar.placeholder = Self.debugBuildMarker
         #endif
