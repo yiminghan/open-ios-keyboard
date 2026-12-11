@@ -12,6 +12,7 @@ let package = Package(
             name: "KeyboardCore",
             resources: [
                 .copy("Resources/pinyin.dict"),
+                .copy("Resources/KeySounds"),
                 .process("Resources/en.txt"),
                 .process("Resources/en-LICENSE.md"),
             ]

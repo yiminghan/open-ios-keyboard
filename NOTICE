@@ -10,3 +10,19 @@ Tools/pinyin/sources/aosp-pinyinime/. The converted data is
 Packages/KeyboardCore/Sources/KeyboardCore/Resources/pinyin.dict, built by
 Tools/pinyin/build_dictionary.py with the corrections in
 Tools/pinyin/overrides.txt.
+
+Mechanical key sound recordings:
+
+- Kailh Box Navy, Cherry MX Brown, Gateron Black Ink, JWK Alpaca, and Holy
+  Panda switch recordings are adapted from kbsim
+  (https://github.com/tplai/kbsim). Copyright (c) Thomas Lai. Licensed under
+  the MIT License.
+
+- NovelKeys Cream switch recordings are adapted from Mechvibes
+  (https://github.com/hainguyents13/mechvibes-electron, NK Cream by Ryan).
+  Licensed under the MIT License.
+
+- Everglide Oreo, EG Crystal Purple, and Topre Silent switch recordings are
+  adapted from Keyboard sounds from Mechvibes (https://mechvibes.com) by Hai
+  Nguyen. Licensed under the Creative Commons Attribution 4.0 International
+  License (CC BY 4.0).
