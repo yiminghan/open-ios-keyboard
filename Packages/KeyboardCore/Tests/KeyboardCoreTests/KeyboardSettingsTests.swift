@@ -11,6 +11,7 @@ import Testing
     #expect(settings.keyboardAlignment == .full)
     #expect(settings.keySound == .tactile)
     #expect(settings.keySoundVolume == 0.7)
+    #expect(!settings.mechanicalKeycaps)
 }
 
 @Test func skipAllAutoCapitalizationOverridesAutoShift() {
@@ -36,7 +37,8 @@ import Testing
         skipAllAutoCapitalization: true,
         keyboardAlignment: .right,
         keySound: .creamy,
-        keySoundVolume: 0.25
+        keySoundVolume: 0.25,
+        mechanicalKeycaps: true
     )
     updated.save(to: defaults)
     #expect(KeyboardSettings.load(from: defaults) == updated)

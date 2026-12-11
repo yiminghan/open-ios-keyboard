@@ -1,5 +1,29 @@
 import CoreText
+import KeyboardCore
 import UIKit
+
+struct GridKeycapStyle: Equatable {
+    let palette: KeycapPalette
+    let spacing: CGSize
+    let compact: Bool
+
+    @MainActor
+    func install(in container: UIView) -> KeyView {
+        let key = KeyView()
+        key.isAccessibilityElement = false
+        key.isCompactHeight = compact
+        key.mechanicalPalette = palette
+        key.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(key)
+        NSLayoutConstraint.activate([
+            key.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: spacing.width / 2),
+            key.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -spacing.width / 2),
+            key.topAnchor.constraint(equalTo: container.topAnchor, constant: spacing.height / 2),
+            key.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -spacing.height / 2),
+        ])
+        return key
+    }
+}
 
 final class KeyView: UIView {
     enum Style {
@@ -30,6 +54,31 @@ final class KeyView: UIView {
         didSet {
             guard keycapCornerRadius != oldValue else { return }
             updateAppearance()
+        }
+    }
+
+    /// When non-nil, renders this key as a 3D sculpted physical mechanical keycap.
+    var mechanicalPalette: KeycapPalette? {
+        didSet {
+            guard mechanicalPalette != oldValue else { return }
+            updateContent()
+            updateAppearance()
+        }
+    }
+
+    var isCompactHeight = false {
+        didSet {
+            guard isCompactHeight != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
+
+    /// Displays a tactile homing ridge on the bottom of the sculpted dish (e.g. F and J keys).
+    var showsHomingBar = false {
+        didSet {
+            guard showsHomingBar != oldValue else { return }
+            homingBarView.isHidden = !showsHomingBar || mechanicalPalette == nil
+            setNeedsLayout()
         }
     }
 
@@ -105,6 +154,7 @@ final class KeyView: UIView {
         didSet {
             guard isHighlighted != oldValue else { return }
             updateColors()
+            updateMechanicalPressState()
             if highlightedSymbolName != nil {
                 updateContent()
             }
@@ -134,6 +184,10 @@ final class KeyView: UIView {
         }
     }
 
+    private let mechanicalDishView = UIView()
+    private let skirtBevel = CAGradientLayer()
+    private let mechanicalDishGradient = CAGradientLayer()
+    private let homingBarView = UIView()
     private let activeTabPill = UIView()
     private let label = UILabel()
     private let secondaryLabel = UILabel()
@@ -150,6 +204,31 @@ final class KeyView: UIView {
 
         layer.cornerRadius = keycapCornerRadius
         layer.cornerCurve = .continuous
+
+        skirtBevel.cornerRadius = 6
+        skirtBevel.cornerCurve = .continuous
+        skirtBevel.colors = [UIColor.white.withAlphaComponent(0.2).cgColor, UIColor.clear.cgColor,
+                             UIColor.black.withAlphaComponent(0.14).cgColor]
+        skirtBevel.locations = [0, 0.28, 1]
+        layer.insertSublayer(skirtBevel, at: 0)
+        mechanicalDishView.layer.cornerRadius = 4.5
+        mechanicalDishView.layer.cornerCurve = .continuous
+        mechanicalDishView.clipsToBounds = true
+        mechanicalDishView.isUserInteractionEnabled = false
+        mechanicalDishView.isHidden = true
+
+        mechanicalDishGradient.startPoint = CGPoint(x: 0.5, y: 0)
+        mechanicalDishGradient.endPoint = CGPoint(x: 0.5, y: 1)
+        mechanicalDishGradient.locations = [0, 0.33, 0.76, 1]
+        mechanicalDishView.layer.addSublayer(mechanicalDishGradient)
+
+        homingBarView.layer.cornerRadius = 0.75
+        homingBarView.layer.shadowColor = UIColor.white.cgColor
+        homingBarView.layer.shadowOffset = CGSize(width: 0, height: 0.5)
+        homingBarView.layer.shadowRadius = 0.25
+        homingBarView.layer.shadowOpacity = 0.45
+        homingBarView.isUserInteractionEnabled = false
+        homingBarView.isHidden = true
 
         activeTabPill.layer.cornerRadius = 8
         activeTabPill.layer.cornerCurve = .continuous
@@ -170,6 +249,8 @@ final class KeyView: UIView {
         topDivider.isUserInteractionEnabled = false
         leadingDivider.backgroundColor = .gridHairline
         leadingDivider.isUserInteractionEnabled = false
+        addSubview(mechanicalDishView)
+        addSubview(homingBarView)
         addSubview(activeTabPill)
         addSubview(label)
         addSubview(secondaryLabel)
@@ -197,6 +278,48 @@ final class KeyView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let isMechanical = mechanicalPalette != nil
+        let isMechanicalKeycap = isMechanical && appearance == .keycap
+
+        let contentBounds: CGRect
+        if isMechanicalKeycap {
+            let sideInset: CGFloat = isCompactHeight ? 2.5 : 3.0
+            let travel: CGFloat = isHighlighted ? (isCompactHeight ? 1.5 : 2) : 0
+            let topInset: CGFloat = (isCompactHeight ? 1.5 : 2.0) + travel
+            let bottomInset: CGFloat = (isCompactHeight ? 4.0 : 5.0) - travel
+            let dishFrame = CGRect(
+                x: sideInset,
+                y: topInset,
+                width: max(0, bounds.width - sideInset * 2),
+                height: max(0, bounds.height - topInset - bottomInset)
+            )
+            mechanicalDishView.isHidden = false
+            mechanicalDishView.frame = dishFrame
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            mechanicalDishGradient.frame = mechanicalDishView.bounds
+            skirtBevel.frame = bounds
+            CATransaction.commit()
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+            contentBounds = dishFrame
+        } else {
+            mechanicalDishView.isHidden = true
+            layer.shadowPath = nil
+            contentBounds = bounds
+        }
+
+        homingBarView.isHidden = !isMechanicalKeycap || !showsHomingBar
+        if !homingBarView.isHidden {
+            let barWidth: CGFloat = min(9, max(6, contentBounds.width * 0.28))
+            let barHeight: CGFloat = 1.5
+            homingBarView.frame = CGRect(
+                x: contentBounds.midX - barWidth / 2,
+                y: contentBounds.maxY - barHeight - 2.5,
+                width: barWidth,
+                height: barHeight
+            )
+        }
+
         let showsActiveTabPill = appearance == .grid && style == .active
         activeTabPill.isHidden = !showsActiveTabPill
         if showsActiveTabPill {
@@ -205,28 +328,33 @@ final class KeyView: UIView {
 
         if secondaryText == nil {
             let horizontalInset: CGFloat = (label.text?.count ?? 0) > 1 ? 3 : 2
-            var frame = bounds.insetBy(dx: horizontalInset, dy: 0).offsetBy(dx: labelOffsetX, dy: labelOffsetY)
+            var frame = contentBounds.insetBy(dx: horizontalInset, dy: 0).offsetBy(dx: labelOffsetX, dy: labelOffsetY)
             if centersByGlyphBounds, let text = label.text, !text.isEmpty, let font = label.font {
                 let offset = Self.opticalGlyphCenterOffset(for: text, font: font)
                 frame = frame.offsetBy(dx: offset.x, dy: offset.y)
             }
             label.frame = frame
         } else {
-            let secondaryHeight = min(16, bounds.height / 3)
-            secondaryLabel.frame = CGRect(x: 2, y: 2, width: bounds.width - 4, height: secondaryHeight)
-            label.frame = bounds.insetBy(dx: 2, dy: 0)
+            let secondaryHeight = min(16, contentBounds.height / 3)
+            secondaryLabel.frame = CGRect(
+                x: contentBounds.minX + 2,
+                y: contentBounds.minY + 2,
+                width: max(0, contentBounds.width - 4),
+                height: secondaryHeight
+            )
+            label.frame = contentBounds.insetBy(dx: 2, dy: 0)
                 .inset(by: UIEdgeInsets(top: secondaryHeight, left: 0, bottom: 2, right: 0))
         }
         if cornerTag != nil {
             let tagSize = cornerTagLabel.intrinsicContentSize
             cornerTagLabel.frame = CGRect(
-                x: bounds.width - tagSize.width - 5.5,
-                y: bounds.height - tagSize.height - 3,
+                x: contentBounds.maxX - tagSize.width - 5.5,
+                y: contentBounds.maxY - tagSize.height - 3,
                 width: tagSize.width,
                 height: tagSize.height
             )
         }
-        imageView.frame = bounds.offsetBy(dx: 0, dy: symbolOffsetY)
+        imageView.frame = contentBounds.offsetBy(dx: 0, dy: symbolOffsetY)
         let hairline = 1 / max(traitCollection.displayScale, 1)
         let isGrid = appearance == .grid
         topDivider.isHidden = !isGrid || !showsTopDivider
@@ -264,21 +392,57 @@ final class KeyView: UIView {
     }
 
     private func updateAppearance() {
+        let isMechanicalKeycap = mechanicalPalette != nil && appearance == .keycap
+        skirtBevel.isHidden = !isMechanicalKeycap
         switch appearance {
         case .keycap:
-            layer.cornerRadius = keycapCornerRadius
+            layer.cornerRadius = isMechanicalKeycap ? 6 : keycapCornerRadius
         case .grid:
             layer.cornerRadius = 0
         }
+        if isMechanicalKeycap {
+            layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+            layer.shadowColor = UIColor.black.cgColor
+            mechanicalDishView.layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+        } else {
+            layer.borderWidth = 0
+            layer.borderColor = nil
+            layer.shadowOpacity = 0
+            layer.shadowRadius = 0
+            layer.shadowOffset = .zero
+            transform = .identity
+        }
         updateColors()
+        updateMechanicalPressState()
         setNeedsLayout()
     }
 
+    private func updateMechanicalPressState() {
+        guard mechanicalPalette != nil, appearance == .keycap else { return }
+        setNeedsLayout()
+        if isHighlighted {
+            layer.shadowOpacity = 0.16
+            layer.shadowRadius = 0.5
+            layer.shadowOffset = CGSize(width: 0, height: 0.4)
+            UIView.performWithoutAnimation { layoutIfNeeded() }
+        } else {
+            layer.shadowOpacity = 0.46
+            layer.shadowRadius = 1.6
+            layer.shadowOffset = CGSize(width: 0, height: 1.6)
+            guard window != nil, !bounds.isEmpty else { return }
+            UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                self.layoutIfNeeded()
+            }
+        }
+    }
+
     private func updateContent() {
+        let sculpted = mechanicalPalette != nil && appearance == .keycap
         switch content {
         case .text(let text, let size, let weight, let caseSensitiveLayout):
             let resolvedWeight: UIFont.Weight = (appearance == .grid && style == .active) ? .semibold : weight
-            let baseFont = UIFont.systemFont(ofSize: size, weight: resolvedWeight)
+            let baseFont = UIFont.systemFont(ofSize: sculpted ? size * 0.95 : size,
+                                            weight: sculpted && weight == .regular ? .medium : resolvedWeight)
             if caseSensitiveLayout {
                 let descriptor = baseFont.fontDescriptor.addingAttributes([
                     .featureSettings: [[
@@ -286,7 +450,7 @@ final class KeyView: UIView {
                         UIFontDescriptor.FeatureKey.selector: kCaseSensitiveLayoutOnSelector,
                     ]],
                 ])
-                label.font = UIFont(descriptor: descriptor, size: size)
+                label.font = UIFont(descriptor: descriptor, size: baseFont.pointSize)
             } else {
                 label.font = baseFont
             }
@@ -297,13 +461,43 @@ final class KeyView: UIView {
             let resolvedName = isHighlighted ? (highlightedSymbolName ?? name) : name
             imageView.image = UIImage(
                 systemName: resolvedName,
-                withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: sculpted ? pointSize * 0.93 : pointSize,
+                                                               weight: sculpted ? .medium : weight)
             )
         }
         setNeedsLayout()
     }
 
     private func updateColors() {
+        if let palette = mechanicalPalette {
+            switch appearance {
+            case .keycap:
+                backgroundColor = isHighlighted ? palette.skirt.darkened(by: 0.14) : palette.skirt.uiColor
+                layer.borderColor = UIColor.black.withAlphaComponent(0.32).cgColor
+                mechanicalDishView.backgroundColor = isHighlighted
+                    ? palette.topSurface.darkened(by: 0.10)
+                    : palette.topSurface.uiColor
+                mechanicalDishView.layer.borderColor = palette.topHighlight.uiColor.cgColor
+                let topShade = UIColor.black.withAlphaComponent(isHighlighted ? 0.12 : 0.05).cgColor
+                let bottomCatch = UIColor.white.withAlphaComponent(isHighlighted ? 0.02 : 0.08).cgColor
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                mechanicalDishGradient.colors = [topShade, UIColor.black.withAlphaComponent(0.025).cgColor,
+                                                 UIColor.white.withAlphaComponent(0.015).cgColor, bottomCatch]
+                CATransaction.commit()
+                homingBarView.backgroundColor = palette.legend.uiColor.withAlphaComponent(0.32)
+            case .grid:
+                backgroundColor = isHighlighted ? palette.skirt.darkened(by: 0.12) : palette.topSurface.uiColor
+                activeTabPill.backgroundColor = isHighlighted ? palette.skirt.darkened(by: 0.12) : palette.skirt.uiColor
+            }
+            let foreground = palette.legend.uiColor
+            label.textColor = foreground
+            secondaryLabel.textColor = foreground.withAlphaComponent(0.65)
+            cornerTagLabel.textColor = foreground.withAlphaComponent(0.68)
+            imageView.tintColor = foreground
+            return
+        }
+
         switch appearance {
         case .keycap:
             switch style {

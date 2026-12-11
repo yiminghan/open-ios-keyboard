@@ -22,6 +22,17 @@ final class KeyboardView: UIView {
         }
     }
 
+    /// When non-nil, renders the keyboard deck and keycaps as a physical mechanical keyboard.
+    var mechanicalTheme: MechanicalKeyboardTheme? {
+        didSet {
+            guard mechanicalTheme != oldValue else { return }
+            overrideUserInterfaceStyle = mechanicalTheme.map { $0.isLightCase ? .light : .dark } ?? .unspecified
+            updateCallout()
+            updateKeys()
+            setNeedsLayout()
+        }
+    }
+
     /// Extra horizontal margins added per side when the host container provides less than native side inset.
     var leftEdgeInset: CGFloat = 0 {
         didSet {
@@ -69,12 +80,16 @@ final class KeyboardView: UIView {
     private static let regularKeySpacing = CGSize(width: 6, height: 11)
     private static let compactKeySpacing = CGSize(width: 6, height: 7)
     private static let wideKeySpacing = CGSize(width: 10, height: 13)
+    private static let mechanicalRegularKeySpacing = CGSize(width: 3.5, height: 3.5)
+    private static let mechanicalWideKeySpacing = CGSize(width: 5.5, height: 5.5)
     private static let gridCornerRadius: CGFloat = 14
     private static let repeatDelay: TimeInterval = 0.5
     private static let repeatInterval: TimeInterval = 0.1
     private static let menuHoldDelay: TimeInterval = 0.35
     private static let menuMargin: CGFloat = 6
 
+    private let mechanicalAccentBarView = MachinedSurfaceView()
+    private let mechanicalPlateView = MachinedSurfaceView()
     private let contentView = ContainerView()
     private let calloutView = KeyCalloutView()
     private let gridLeftColumnDivider = UIView()
@@ -111,14 +126,33 @@ final class KeyboardView: UIView {
         return isWideLayout ? 6.5 : 5.5
     }
 
+    private var usesFlatGrid: Bool { layout.style == .grid && mechanicalTheme == nil }
+
     private var keySpacing: CGSize {
-        guard layout.style != .grid else { return .zero }
+        guard !usesFlatGrid else { return .zero }
+        if mechanicalTheme != nil {
+            return isWideLayout ? Self.mechanicalWideKeySpacing : Self.mechanicalRegularKeySpacing
+        }
         if isCompactHeight { return Self.compactKeySpacing }
         return isWideLayout ? Self.wideKeySpacing : Self.regularKeySpacing
     }
 
     private var keyEdgeInsets: KeyboardEdgeInsets {
-        guard layout.style != .grid else { return .zero }
+        guard !usesFlatGrid else { return .zero }
+        if let theme = mechanicalTheme {
+            let sideMargin = max(3, min(leftEdgeInset, rightEdgeInset))
+            let leftInset = max(sideMargin, leftEdgeInset)
+            let rightInset = max(sideMargin, rightEdgeInset)
+            let hasAccentBar = theme.accentBarColor != nil
+            let plateTop: CGFloat = hasAccentBar ? 7.5 : 3.5
+            let plateBottom: CGFloat = 3.5
+            return KeyboardEdgeInsets(
+                top: plateTop + 2.5,
+                left: leftInset + 2.5,
+                bottom: plateBottom + 2.5,
+                right: rightInset + 2.5
+            )
+        }
         return KeyboardEdgeInsets(top: topEdgeInset, left: leftEdgeInset, bottom: 0, right: rightEdgeInset)
     }
 
@@ -139,6 +173,15 @@ final class KeyboardView: UIView {
         symbolGridView.onSelect = { [weak self] symbol in
             self?.onKeyPress?(.character(symbol))
         }
+        mechanicalAccentBarView.isUserInteractionEnabled = false
+        mechanicalAccentBarView.layer.cornerRadius = 1.25
+        mechanicalAccentBarView.isHidden = true
+        mechanicalPlateView.isUserInteractionEnabled = false
+        mechanicalPlateView.layer.cornerRadius = 9
+        mechanicalPlateView.layer.cornerCurve = .continuous
+        mechanicalPlateView.isHidden = true
+        addSubview(mechanicalAccentBarView)
+        addSubview(mechanicalPlateView)
         addSubview(contentView)
         contentView.addSubview(alternativesView)
         contentView.addSubview(symbolGridView)
@@ -175,10 +218,16 @@ final class KeyboardView: UIView {
     private func updateKeys() {
         keys = layout.keys.map(\.key)
         let isGrid = layout.style == .grid
-        let appearance: KeyView.Appearance = isGrid ? .grid : .keycap
+        let appearance: KeyView.Appearance = usesFlatGrid ? .grid : .keycap
         let cornerRadius = keycapCornerRadius
         let wide = isWideLayout
         alternativesView.appearance = isGrid ? .grid : .keycap
+        alternativesView.keycapStyle = mechanicalTheme.map {
+            GridKeycapStyle(palette: $0.modifierKey, spacing: keySpacing, compact: isCompactHeight)
+        }
+        symbolGridView.keycapStyle = mechanicalTheme.map {
+            GridKeycapStyle(palette: $0.alphaKey, spacing: keySpacing, compact: isCompactHeight)
+        }
         updateContainerAppearance()
         for (placement, view) in zip(layout.keys, keyViews) {
             let key = placement.key
@@ -231,6 +280,24 @@ final class KeyboardView: UIView {
                 name == "shift.fill" || name == "capslock.fill"
             } else {
                 false
+            }
+            view.isCompactHeight = isCompactHeight
+            view.mechanicalPalette = mechanicalTheme.map { theme in
+                if key.action == .return || key.style == .prominent || isSelectedShift || key.style == .active {
+                    return theme.accentKey
+                }
+                if key.action == .space {
+                    return theme.spaceKey
+                }
+                if key.style == .modifier {
+                    return theme.modifierKey
+                }
+                return theme.alphaKey
+            }
+            if case .character(let text) = key.action {
+                view.showsHomingBar = text == "f" || text == "F" || text == "j" || text == "J"
+            } else {
+                view.showsHomingBar = false
             }
             view.isSelectedAccessibility = isSelectedShift || key.style == .active
             let action = key.action
@@ -409,11 +476,40 @@ final class KeyboardView: UIView {
     }
 
     private func updateContainerAppearance() {
-        if layout.style == .grid {
+        let hairline = 1 / max(traitCollection.displayScale, 1)
+        if let theme = mechanicalTheme {
+            if let accentBarColor = theme.accentBarColor {
+                mechanicalAccentBarView.isHidden = false
+                mechanicalAccentBarView.shade([
+                    accentBarColor.darkened(by: 0.26), accentBarColor.uiColor,
+                    accentBarColor.lightened(by: 0.38), accentBarColor.uiColor,
+                    accentBarColor.darkened(by: 0.16), accentBarColor.lightened(by: 0.22),
+                    accentBarColor.darkened(by: 0.2),
+                ], at: [0, 0.12, 0.23, 0.39, 0.66, 0.87, 1], horizontal: true)
+                mechanicalAccentBarView.layer.borderWidth = hairline
+                mechanicalAccentBarView.layer.borderColor = UIColor.black.withAlphaComponent(0.35).cgColor
+            } else {
+                mechanicalAccentBarView.isHidden = true
+            }
+
+            mechanicalPlateView.isHidden = false
+            let plate = theme.plateColor
+            mechanicalPlateView.shade([
+                plate.darkened(by: 0.65), plate.darkened(by: 0.24), plate.uiColor,
+                plate.uiColor, plate.lightened(by: 0.10),
+            ], at: [0, 0.018, 0.10, 0.988, 1])
+            mechanicalPlateView.layer.borderWidth = hairline
+            mechanicalPlateView.layer.borderColor = UIColor.black.withAlphaComponent(0.42).cgColor
+        } else {
+            mechanicalAccentBarView.isHidden = true
+            mechanicalPlateView.isHidden = true
+        }
+
+        if usesFlatGrid {
             contentView.clipsToBounds = true
             contentView.layer.cornerRadius = Self.gridCornerRadius
             contentView.layer.cornerCurve = .continuous
-            contentView.layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+            contentView.layer.borderWidth = hairline
             contentView.layer.borderColor = UIColor.gridHairline.resolvedColor(with: traitCollection).cgColor
         } else {
             contentView.clipsToBounds = false
@@ -434,7 +530,7 @@ final class KeyboardView: UIView {
     }
 
     private func updateFrames() {
-        let isGrid = layout.style == .grid
+        let isGrid = usesFlatGrid
         if isGrid {
             let gridRect = CGRect(
                 x: leftEdgeInset,
@@ -445,12 +541,42 @@ final class KeyboardView: UIView {
             contentView.frame = pixelSnapped(gridRect)
         } else {
             contentView.frame = bounds
+            if let theme = mechanicalTheme {
+                let sideMargin = max(3, min(leftEdgeInset, rightEdgeInset))
+                let leftInset = max(sideMargin, leftEdgeInset)
+                let rightInset = max(sideMargin, rightEdgeInset)
+                let hasAccentBar = theme.accentBarColor != nil
+
+                if hasAccentBar {
+                    mechanicalAccentBarView.frame = pixelSnapped(CGRect(
+                        x: leftInset + 2,
+                        y: 1.5,
+                        width: max(0, bounds.width - leftInset - rightInset - 4),
+                        height: 2.5
+                    ))
+                }
+
+                let plateTop: CGFloat = hasAccentBar ? 7.5 : 3.5
+                let plateBottom: CGFloat = 3.5
+                mechanicalPlateView.frame = pixelSnapped(CGRect(
+                    x: leftInset,
+                    y: plateTop,
+                    width: max(0, bounds.width - leftInset - rightInset),
+                    height: max(0, bounds.height - plateTop - plateBottom)
+                ))
+            }
         }
 
         let spacing = keySpacing
         let edgeInsets = keyEdgeInsets
         let layoutSize = contentView.bounds.size
-        keyFrames = KeyboardGeometry.frames(for: layout, in: layoutSize, keySpacing: spacing, edgeInsets: edgeInsets)
+        var keyLayout = layout
+        if mechanicalTheme != nil, layout.style == .standard {
+            for index in keyLayout.keys.indices {
+                keyLayout.keys[index].frame = layout.keys[index].touchFrame
+            }
+        }
+        keyFrames = KeyboardGeometry.frames(for: keyLayout, in: layoutSize, keySpacing: spacing, edgeInsets: edgeInsets)
         for (frame, view) in zip(keyFrames, keyViews) {
             view.frame = pixelSnapped(frame.visualFrame)
         }
@@ -461,7 +587,7 @@ final class KeyboardView: UIView {
             edgeInsets: edgeInsets
         ) {
             alternativesView.visibleRowCount = max(1, Int(layout.alternativesFrame?.height ?? 4))
-            alternativesView.frame = pixelSnapped(frame)
+            alternativesView.frame = pixelSnapped(frame.insetBy(dx: -spacing.width / 2, dy: -spacing.height / 2))
             alternativesView.isHidden = false
         } else {
             alternativesView.isHidden = true
@@ -478,7 +604,7 @@ final class KeyboardView: UIView {
             symbolGridView.showsLeadingDivider = false
             symbolGridView.showsTopDivider = isGrid && symbolGrid.frame.minY > 0
             symbolGridView.symbols = symbolGrid.symbols
-            symbolGridView.frame = pixelSnapped(frame)
+            symbolGridView.frame = pixelSnapped(frame.insetBy(dx: -spacing.width / 2, dy: -spacing.height / 2))
             symbolGridView.isHidden = false
         } else {
             symbolGridView.isHidden = true
@@ -719,7 +845,7 @@ final class KeyboardView: UIView {
     }
 
     private func updateCallout() {
-        guard layout.style == .standard,
+        guard mechanicalTheme == nil, layout.style == .standard,
               let touch = activeCalloutTouch,
               let index = trackedTouches[touch]?.keyIndex,
               keyViews.indices.contains(index),

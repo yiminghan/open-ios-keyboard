@@ -1,6 +1,15 @@
+import KeyboardCore
 import UIKit
 
 final class SymbolGridView: UIView, UICollectionViewDataSource, UICollectionViewDelegate {
+    var keycapStyle: GridKeycapStyle? {
+        didSet {
+            guard keycapStyle != oldValue else { return }
+            backgroundColor = keycapStyle == nil ? .gridCharacterKey : .clear
+            collectionView.reloadData()
+        }
+    }
+
     var symbols: [String] = [] {
         didSet {
             guard symbols != oldValue else { return }
@@ -160,9 +169,9 @@ final class SymbolGridView: UIView, UICollectionViewDataSource, UICollectionView
         if let cell = cell as? SymbolCell, symbols.indices.contains(indexPath.item) {
             let symbol = symbols[indexPath.item]
             let columns = max(1, columnCount)
-            cell.configure(symbol: symbol)
-            cell.showsLeadingDivider = indexPath.item % columns > 0
-            cell.showsTopDivider = indexPath.item >= columns
+            cell.configure(symbol: symbol, style: keycapStyle)
+            cell.showsLeadingDivider = keycapStyle == nil && indexPath.item % columns > 0
+            cell.showsTopDivider = keycapStyle == nil && indexPath.item >= columns
         }
         return cell
     }
@@ -301,12 +310,27 @@ private final class SymbolCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(symbol: String) {
+    private var keycap: KeyView?
+    private var keycapStyle: GridKeycapStyle?
+
+    func configure(symbol: String, style: GridKeycapStyle?) {
+        if style != keycapStyle {
+            keycapStyle = style
+            keycap?.removeFromSuperview()
+            keycap = style?.install(in: contentView)
+            label.isHidden = keycap != nil
+        }
+        accessibilityLabel = symbol
+        if let keycap {
+            keycap.content = .text(symbol, size: 22)
+            keycap.centersByGlyphBounds = true
+            keycap.isHighlighted = isHighlighted
+            return
+        }
         let isCJKPunct = Self.cjkPunctuationMarks.contains(symbol)
         let font: UIFont = isCJKPunct ? KeyView.cjkPunctuationFont(ofSize: 22) : .systemFont(ofSize: 22)
         label.font = font
         label.text = symbol
-        accessibilityLabel = symbol
         // Optically center every symbol (both CJK and Latin marks like @, +, -, :) consistently.
         opticalOffset = KeyView.opticalGlyphCenterOffset(for: symbol, font: font)
         setNeedsLayout()
@@ -330,7 +354,8 @@ private final class SymbolCell: UICollectionViewCell {
 
     override var isHighlighted: Bool {
         didSet {
-            contentView.backgroundColor = isHighlighted ? .gridHighlightedKey : .clear
+            keycap?.isHighlighted = isHighlighted
+            contentView.backgroundColor = isHighlighted && keycap == nil ? .gridHighlightedKey : .clear
         }
     }
 }
