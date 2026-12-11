@@ -245,7 +245,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
         case .page(let newPage):
             page = newPage
 
-        case .globe, .nextInputMode, .custom:
+        case .globe, .custom:
             break
         }
 

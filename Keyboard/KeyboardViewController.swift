@@ -61,11 +61,9 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView.onKeyPress = { [weak self] key in
             self?.handle(key)
         }
-        keyboardView.globeButton.addTarget(
-            self,
-            action: #selector(handleInputModeList(from:with:)),
-            for: .allTouchEvents
-        )
+        keyboardView.globeMenuItems = { [weak self] in
+            self?.globeMenuItems ?? []
+        }
 
         keyboardView.onSelectAlternative = { [weak self] alternative in
             guard let self else { return }
@@ -208,6 +206,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        keyboardView.dismissMenu()
         apply(session.endComposition(contextBefore: contextBefore))
     }
 
@@ -276,7 +275,26 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handle(_ key: KeyAction) {
+        if key == .globe, session.enabledModes.count < 2 {
+            advanceToNextInputMode()
+            return
+        }
         apply(session.press(key, contextBefore: contextBefore, at: now))
+    }
+
+    /// With a single input mode a tap already changes keyboards, so there is nothing to list.
+    private var globeMenuItems: [KeyMenuItem] {
+        guard session.enabledModes.count > 1 else { return [] }
+        let modeItems = session.enabledModes.map { mode in
+            KeyMenuItem(title: mode.name, isSelected: mode.id == session.activeMode.id) { [weak self] in
+                guard let self else { return }
+                apply(session.activate(mode.id, contextBefore: contextBefore))
+            }
+        }
+        let nextKeyboard = KeyMenuItem(title: "Next Keyboard", symbolName: "globe", hasSeparatorAbove: true) { [weak self] in
+            self?.advanceToNextInputMode()
+        }
+        return modeItems + [nextKeyboard]
     }
 
     private func loadAutocomplete() {
@@ -455,7 +473,7 @@ final class KeyboardViewController: UIInputViewController {
         let traits = HostTraits(
             autocapitalization: settings.autocapitalization(forField: fieldAutocapitalization),
             returnKeyType: (textDocumentProxy.returnKeyType ?? .default).core,
-            showsGlobeKey: needsInputModeSwitchKey,
+            needsGlobeKey: needsInputModeSwitchKey,
             allowsAutocorrection: allowsAutocorrection
         )
         if session.traits != traits {

@@ -93,35 +93,32 @@ private struct TwoChineseTypes: Language {
 
 @Test func aSingleModeHasNoSwitchKey() {
     let typist = Typist(English())
-    #expect(!typist.session.state.layout.keys.contains { $0.key.action == .nextInputMode })
-    typist.press(.nextInputMode)
+    #expect(!typist.session.state.layout.keys.contains { $0.key.action == .globe })
+    typist.press(.globe)
     #expect(typist.session.activeMode.id == english)
 }
 
-@Test func switchKeyCyclesModesAndShowsNextModeLabel() throws {
+@Test func globeKeyCyclesModes() {
     let typist = Typist(English(), FakeChinese())
     #expect(typist.session.enabledModes.map(\.id) == [english, fakePinyin])
     #expect(typist.session.activeMode.id == english)
+    #expect(typist.session.state.layout.keys.contains { $0.key.action == .globe })
 
-    var switchKey = try #require(typist.session.state.layout.keys.first { $0.key.action == .nextInputMode })
-    #expect(switchKey.key.label == .text("中"))
-
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     #expect(typist.session.activeMode.id == fakePinyin)
-    switchKey = try #require(typist.session.state.layout.keys.first { $0.key.action == .nextInputMode })
-    #expect(switchKey.key.label == .text("EN"))
+    #expect(typist.session.state.layout.keys.contains { $0.key.action == .globe })
     #expect(typist.session.state.reservesCandidateBar)
 
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     #expect(typist.session.activeMode.id == english)
 }
 
 @Test func eachModeTypesItsOwnWay() throws {
     let typist = Typist(English(), FakeChinese())
     typist.type("hi ")
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     typist.type("nihao")
-    typist.press(.space, .nextInputMode)
+    typist.press(.space, .globe)
     typist.type("ni")
     #expect(typist.host.text == "Hi 你好ni")
 }
@@ -129,7 +126,7 @@ private struct TwoChineseTypes: Language {
 @Test func switchingAwayCommitsCompositionIntoNewModeContext() {
     let typist = Typist(FakeChinese(), English())
     typist.type("ni")
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     #expect(typist.host.text == "ni")
     #expect(typist.host.markedText == "")
     #expect(typist.session.state.composition == nil)
@@ -170,11 +167,11 @@ private struct TwoChineseTypes: Language {
     let counter = Counter()
     let typist = Typist(English(), HeavyLanguage(counter: counter))
     #expect(counter.made == 0)
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     #expect(counter.alive == 1)
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     #expect(counter.alive == 0)
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     #expect(counter.alive == 1)
     #expect(counter.made == 2)
 }
@@ -202,7 +199,7 @@ private struct TwoChineseTypes: Language {
     let session = KeyboardSession(registry: registry, preferences: preferences)
     #expect(session.enabledModes.map(\.id) == [fakePinyin])
     #expect(session.activeMode.id == fakePinyin)
-    #expect(!session.state.layout.keys.contains { $0.key.action == .nextInputMode })
+    #expect(!session.state.layout.keys.contains { $0.key.action == .globe })
     #expect(session.activate(english, contextBefore: "") == [])
     #expect(session.activeMode.id == fakePinyin)
 }
@@ -219,7 +216,7 @@ private struct TwoChineseTypes: Language {
 
     _ = session.setEnabledModes([english, fakePinyin], contextBefore: "")
     #expect(session.activeMode.id == english)
-    #expect(session.state.layout.keys.contains { $0.key.action == .nextInputMode })
+    #expect(session.state.layout.keys.contains { $0.key.action == .globe })
     _ = session.activate(fakePinyin, contextBefore: "")
     #expect(session.activeMode.id == fakePinyin)
 }

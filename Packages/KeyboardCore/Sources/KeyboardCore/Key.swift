@@ -18,10 +18,8 @@ public enum KeyAction: Hashable, Sendable {
     case space
     case `return`
     case page(KeyboardPage)
-    /// Handled by the system to change keyboards.
+    /// Intercepted by the session to cycle enabled input modes. With a single mode the host changes keyboards.
     case globe
-    /// Intercepted by the session to cycle enabled input modes.
-    case nextInputMode
     case custom(String)
 }
 
@@ -94,8 +92,6 @@ public struct Key: Hashable, Sendable {
             label = .text(page.rawValue)
         case .globe:
             label = .symbol("globe")
-        case .nextInputMode:
-            label = .symbol("character.bubble")
         case .custom(let actionIdentifier):
             label = .text(actionIdentifier)
         }
