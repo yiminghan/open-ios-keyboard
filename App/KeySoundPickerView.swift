@@ -19,8 +19,7 @@ struct KeySoundPickerView: View {
 
     @Binding var selectedSound: KeySound
     @Binding var volume: Double
-    @Binding var mechanicalKeycaps: Bool
-    let previewPlayer: KeySoundPlayer
+    @State private var previewPlayer = KeySoundPlayer()
 
     @State private var activeFilter: Filter = .all
     @State private var auditioningSound: KeySound?
@@ -46,15 +45,8 @@ struct KeySoundPickerView: View {
             VStack(alignment: .leading, spacing: 24) {
                 filterBar
 
-                VStack(spacing: 0) {
-                    mechanicalStyleCard
-                    if activeFilter == .all {
-                        Divider().padding(.leading, 70)
-                        offOptionCard
-                    }
-                }
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.primary.opacity(0.07), lineWidth: 0.5))
+                offOptionCard
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
 
                 ForEach(visibleCategories, id: \.self) { category in
                     VStack(alignment: .leading, spacing: 12) {
@@ -76,7 +68,7 @@ struct KeySoundPickerView: View {
                     }
                 }
 
-                Text("Key sounds follow the silent switch and media volume, and require Allow Full Access.")
+                Text("Key sounds require Full Access and respect Silent Mode.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -95,9 +87,6 @@ struct KeySoundPickerView: View {
             }
         }
         .sensoryFeedback(.selection, trigger: selectionFeedbackCounter)
-        .onChange(of: selectionFeedbackCounter) {
-            isTesting = selectedSound != .off
-        }
         .onAppear {
             previewPlayer.configure(sound: selectedSound, volume: volume)
             previewPlayer.activate()
@@ -105,6 +94,7 @@ struct KeySoundPickerView: View {
         .onDisappear {
             auditionTask?.cancel()
             auditioningSound = nil
+            previewPlayer.deactivate()
         }
         .onChange(of: volume) {
             previewPlayer.configure(sound: selectedSound, volume: volume)
@@ -148,27 +138,6 @@ struct KeySoundPickerView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private var mechanicalStyleCard: some View {
-        let tintColor = selectedSound.presentation?.accentColor ?? Color.accentColor
-        return HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(mechanicalKeycaps ? tintColor.opacity(0.20) : Color(uiColor: .tertiarySystemGroupedBackground))
-                    .frame(width: 44, height: 34)
-                Image(systemName: "keyboard.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(mechanicalKeycaps ? tintColor : .secondary)
-            }
-
-            Toggle("Mechanical Keycaps", isOn: $mechanicalKeycaps)
-                .font(.headline)
-                .tint(tintColor)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .animation(.snappy(duration: 0.2), value: mechanicalKeycaps)
     }
 
     private var offOptionCard: some View {
@@ -284,7 +253,7 @@ struct KeySoundPickerView: View {
         auditionTask?.cancel()
         auditioningSound = nil
         selectedSound = sound
-        previewPlayer.configure(sound: sound, volume: volume)
+        audition(sound)
         selectionFeedbackCounter += 1
     }
 
@@ -293,6 +262,7 @@ struct KeySoundPickerView: View {
         auditionTask?.cancel()
         guard sound != .off else {
             auditioningSound = nil
+            previewPlayer.configure(sound: .off, volume: volume)
             return
         }
 

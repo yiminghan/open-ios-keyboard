@@ -99,9 +99,10 @@ Access.
     offers punctuation. Chinese punctuation is also on the left column and on
     the 符 page; 123 opens a number pad.
 - Portrait and landscape
+- Look & Sound: preview switch sounds, set volume, or turn on mechanical keycaps.
 
 Not built yet: key popups, long-press alternates (accents), next-word
-prediction, key click sounds and haptics, and an iPad-specific layout. For
+prediction, haptics, and an iPad-specific layout. For
 Chinese: pinyin on QWERTY, learning from what the user picks, suggestions for
 the next word, and a way to see more than one row of candidates at once.
 
