@@ -99,7 +99,11 @@ final class KeyboardView: UIView {
         !isCompactHeight && bounds.width >= KeyboardGeometry.minimumWideWidth
     }
 
-    private var topEdgeInset: CGFloat {
+    var topEdgeInset: CGFloat {
+        if layout.style == .grid {
+            if isCompactHeight { return 2.5 }
+            return isWideLayout ? 4 : 3
+        }
         if isCompactHeight { return 3.5 }
         return isWideLayout ? 6.5 : 5.5
     }
