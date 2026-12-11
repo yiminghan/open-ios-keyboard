@@ -265,7 +265,8 @@ While a word that will be corrected is being typed, the bar above the keys
 shows it in quotes on the left and the correction, marked out, in the middle.
 Finishing the word with a space, return or punctuation makes the correction.
 To keep the word as typed, tap it in the bar, or press backspace straight after
-the correction: that puts the word back, and it is not corrected a second time.
+the correction: that puts the word back and saves it as one of your own words
+(unless you keep editing the reverted word), so it is not corrected again.
 A text field that turns autocorrection off gets none of this.
 
 `Autocomplete.autocorrection(for:)` decides what is corrected:

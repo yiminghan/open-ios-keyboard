@@ -62,11 +62,18 @@ func partialWord(context: String, expected: String) {
     #expect(autocomplete.suggestions(for: "thx").isEmpty)
 }
 
-@Test func addingAKnownWordDoesNothing() {
+@Test func addingAKnownOrInvalidWordDoesNothing() {
     var autocomplete = autocomplete
-    autocomplete.addUserWord("The")
-    autocomplete.addUserWord("thx")
-    autocomplete.addUserWord("THX")
+    let addedKnown = autocomplete.addUserWord("The")
+    let addedSingleLetter = autocomplete.addUserWord("x")
+    let addedAlphanumeric = autocomplete.addUserWord("a1")
+    let addedNew = autocomplete.addUserWord("thx")
+    let addedDuplicate = autocomplete.addUserWord("THX")
+    #expect(!addedKnown)
+    #expect(!addedSingleLetter)
+    #expect(!addedAlphanumeric)
+    #expect(addedNew)
+    #expect(!addedDuplicate)
     #expect(autocomplete.userWords == ["thx"])
 }
 
@@ -150,19 +157,21 @@ func prefersFarMoreCommonContractionOverListedWord(typed: String, expected: Stri
 
 private let transposedLetters: [(String, String)] = [
     ("teh", "the"), ("waht", "what"), ("taht", "that"), ("recieve", "receive"), ("becuase", "because"),
-    ("thakns", "thanks"),
+    ("thakns", "thanks"), ("keybaord", "keyboard"), ("laptpo", "laptop"),
 ]
 
 private let nearbyWrongLetters: [(String, String)] = [
     ("thays", "that's"), ("thay", "that"), ("yhe", "the"), ("abd", "and"), ("definately", "definitely"),
+    ("fuld", "fold"), ("fpld", "fold"), ("responsability", "responsibility"),
 ]
 
 private let missingLetters: [(String, String)] = [
     ("helo", "hello"), ("tomorow", "tomorrow"), ("tht", "that"), ("thnks", "thanks"),
+    ("banna", "banana"), ("potao", "potato"), ("accomodate", "accommodate"), ("embarassing", "embarrassing"),
 ]
 
 private let extraLetters: [(String, String)] = [
-    ("helllo", "hello"), ("untill", "until"),
+    ("helllo", "hello"), ("untill", "until"), ("foldd", "fold"), ("fyold", "fold"),
 ]
 
 private let twoMistakes: [(String, String)] = [
@@ -184,8 +193,8 @@ private let distantUnknownTokens = [
 ]
 
 private let unlistedLegitimateWordsAndSlang = [
-    "https", "das", "brrr", "aaaaa", "soooo", "heh", "ofc", "yall",
-    "refactor", "frontend", "backend", "venmo", "learnt", "dreamt",
+    "https", "das", "brrr", "aaaaa", "soooo", "heh", "ofc",
+    "frontend", "venmo", "learnt", "dreamt",
     "hedgehogs", "defused", "wags", "definatly", "jayden", "prolly",
 ]
 

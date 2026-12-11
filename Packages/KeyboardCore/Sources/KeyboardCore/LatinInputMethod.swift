@@ -31,8 +31,14 @@ public struct LatinInputMethod: InputMethod, Sendable {
             if traits.allowsAutocorrection != oldValue.allowsAutocorrection { refreshSuggestions() }
         }
     }
+    private var _autocomplete: Autocomplete?
     public var autocomplete: Autocomplete? {
-        didSet { refreshSuggestions() }
+        get { _autocomplete }
+        set {
+            _autocomplete = newValue
+            tentativelySavedUndoWord = nil
+            refreshSuggestions()
+        }
     }
     public var doubleSpaceInsertsPeriod = true
     public var doubleTapInterval: TimeInterval = 0.3
@@ -42,6 +48,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
     private var hasAutoInsertedTrailingSpace = false
     private var undoableCorrection: UndoableCorrection?
     private var wordRestoredByUndo: String?
+    private var tentativelySavedUndoWord: String?
     private var contextForSuggestions = ""
     private var suggestions: WordSuggestions?
     private var characterWeights: [Character: Double] = [:]
@@ -169,6 +176,9 @@ public struct LatinInputMethod: InputMethod, Sendable {
         case .character(let character):
             let isUppercase = page == .letters && shift != .off
             let text = isUppercase ? character.uppercased() : character
+            if !character.isEmpty, character.allSatisfy(Autocomplete.isWordCharacter) {
+                rollbackTentativelySavedUndoWord()
+            }
             if hasAutoInsertedTrailingSpace, contextBefore.last == " ", Self.punctuationWithoutLeadingSpace.contains(character) {
                 edits = [.deleteBackward, .insert(text)]
             } else if Self.punctuationTriggeringAutocorrection.contains(character) {
@@ -201,7 +211,11 @@ public struct LatinInputMethod: InputMethod, Sendable {
                     with: undoableCorrection.typedWord
                 )
                 wordRestoredByUndo = undoableCorrection.typedWord
+                if _autocomplete?.addUserWord(undoableCorrection.typedWord) == true {
+                    tentativelySavedUndoWord = undoableCorrection.typedWord
+                }
             } else {
+                rollbackTentativelySavedUndoWord()
                 edits = [.deleteBackward]
             }
 
@@ -227,6 +241,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
     }
 
     public mutating func accept(suggestion: String, contextBefore: String) -> [TextEdit] {
+        rollbackTentativelySavedUndoWord()
         let edits = Self.minimalEditsReplacingSuffix(Autocomplete.partialWord(in: contextBefore), with: suggestion + " ")
         lastPress = nil
         didEdit(edits, after: contextBefore)
@@ -235,6 +250,9 @@ public struct LatinInputMethod: InputMethod, Sendable {
     }
 
     public mutating func keepTypedWord(contextBefore: String) -> [TextEdit] {
+        let typed = String(Autocomplete.partialWord(in: contextBefore))
+        _ = _autocomplete?.addUserWord(typed)
+        tentativelySavedUndoWord = nil
         let edits = [TextEdit.insert(" ")]
         lastPress = nil
         didEdit(edits, after: contextBefore)
@@ -267,7 +285,14 @@ public struct LatinInputMethod: InputMethod, Sendable {
         undoableCorrection = nil
         if !isAutocorrectionSuppressed(for: context) {
             wordRestoredByUndo = nil
+            tentativelySavedUndoWord = nil
         }
+    }
+
+    private mutating func rollbackTentativelySavedUndoWord() {
+        guard let word = tentativelySavedUndoWord else { return }
+        _autocomplete?.removeUserWord(word)
+        tentativelySavedUndoWord = nil
     }
 
     private mutating func updateAutomaticShift(for context: String) {

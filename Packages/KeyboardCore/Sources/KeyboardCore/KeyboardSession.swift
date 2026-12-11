@@ -46,6 +46,7 @@ public final class KeyboardSession {
     public var traits: HostTraits {
         didSet { updateInputMethodTraits() }
     }
+    public var onUserWordsDidChange: ((_ languageID: String, _ userWords: [String]) -> Void)?
 
     private var preferences: any InputModePreferences
     private var activeInputMethod: any InputMethod
@@ -107,6 +108,7 @@ public final class KeyboardSession {
             .contextChanged,
             context: InputContext(textBefore: contextBefore, time: lastEventTime)
         )
+        syncAutocompleteFromActiveInputMethod()
         if edits.isEmpty, !expectedHostMarkedText.isEmpty, activeInputMethod.state.markedText.isEmpty {
             // The host already settled the composition. Clearing it now risks deleting the new selection.
             expectedHostMarkedText = ""
@@ -123,7 +125,17 @@ public final class KeyboardSession {
     private func send(_ event: InputEvent, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
         lastEventTime = time
         let edits = activeInputMethod.handle(event, context: InputContext(textBefore: contextBefore, time: time))
+        syncAutocompleteFromActiveInputMethod()
         return syncingHostMarkedText(edits)
+    }
+
+    private func syncAutocompleteFromActiveInputMethod() {
+        let languageID = activeMode.language.id
+        guard let updated = activeInputMethod.autocomplete,
+              autocompleteByLanguageID[languageID]?.userWords != updated.userWords
+        else { return }
+        autocompleteByLanguageID[languageID] = updated
+        onUserWordsDidChange?(languageID, updated.userWords)
     }
 
     private func syncingHostMarkedText(_ edits: [TextEdit]) -> [TextEdit] {
