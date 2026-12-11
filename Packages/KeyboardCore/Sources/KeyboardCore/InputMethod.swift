@@ -49,8 +49,9 @@ public enum ReturnKeyType: Sendable {
 public struct HostTraits: Equatable, Sendable {
     public var autocapitalization: Autocapitalization
     public var returnKeyType: ReturnKeyType
-    public var showsGlobeKey: Bool
-    /// When present, show a `.nextInputMode` key with this label.
+    /// The system needs the keyboard to offer a way to change keyboards.
+    public var needsGlobeKey: Bool
+    /// The next enabled input mode’s label. Present only when there is one to switch to.
     public var inputModeSwitchLabel: String?
     /// Gates corrections, suggestions, and predictive touch weighting, including for URL and email fields.
     public var allowsAutocorrection: Bool
@@ -58,15 +59,20 @@ public struct HostTraits: Equatable, Sendable {
     public init(
         autocapitalization: Autocapitalization = .sentences,
         returnKeyType: ReturnKeyType = .default,
-        showsGlobeKey: Bool = false,
+        needsGlobeKey: Bool = false,
         inputModeSwitchLabel: String? = nil,
         allowsAutocorrection: Bool = true
     ) {
         self.autocapitalization = autocapitalization
         self.returnKeyType = returnKeyType
-        self.showsGlobeKey = showsGlobeKey
+        self.needsGlobeKey = needsGlobeKey
         self.inputModeSwitchLabel = inputModeSwitchLabel
         self.allowsAutocorrection = allowsAutocorrection
+    }
+
+    /// One globe key switches both input modes and keyboards.
+    public var showsGlobeKey: Bool {
+        needsGlobeKey || inputModeSwitchLabel != nil
     }
 }
 

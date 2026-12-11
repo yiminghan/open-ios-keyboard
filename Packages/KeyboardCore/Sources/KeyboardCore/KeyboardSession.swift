@@ -74,7 +74,7 @@ public final class KeyboardSession {
     public var state: InputMethodState { activeInputMethod.state }
 
     public func press(_ key: KeyAction, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
-        if key == .nextInputMode {
+        if key == .globe {
             lastEventTime = time
             return switchToNextMode(contextBefore: contextBefore)
         }

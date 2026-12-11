@@ -215,7 +215,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             page = newPage
             return edits
 
-        case .shift, .globe, .nextInputMode, .custom:
+        case .shift, .globe, .custom:
             return []
         }
     }
@@ -229,7 +229,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         case .page(let newPage):
             page = newPage
             return []
-        case .shift, .globe, .nextInputMode, .custom:
+        case .shift, .globe, .custom:
             return []
         }
     }
@@ -391,14 +391,10 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
 
     private func leftNavigationKeys(activePage: KeyboardPage) -> [KeyPlacement] {
         let bottomLeft: Key = if traits.showsGlobeKey {
-            Key(.globe)
-        } else if let label = traits.inputModeSwitchLabel {
             Key(
-                action: .nextInputMode,
-                label: .text(label),
-                labelSize: .small,
-                accessibilityLabel: label == "EN" ? "切换到英文" : "切换输入法",
-                style: .modifier
+                action: .globe,
+                label: .symbol("globe"),
+                accessibilityLabel: traits.inputModeSwitchLabel.map { $0 == "EN" ? "切换到英文" : "切换输入法" }
             )
         } else {
             Self.textKey("、", size: .medium)
@@ -441,18 +437,11 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
     private var rightColumnKeys: [KeyPlacement] {
         let middleKey: Key = if isComposing {
             Key(action: .custom(Self.clearKey), label: .text(Self.clearKey), labelSize: .small, accessibilityLabel: Self.clearKey, style: .modifier)
-        } else if traits.showsGlobeKey, let label = traits.inputModeSwitchLabel {
-            Key(
-                action: .nextInputMode,
-                label: .text(label),
-                labelSize: .small,
-                accessibilityLabel: label == "EN" ? "切换到英文" : "切换输入法",
-                style: .modifier
-            )
-        } else if !traits.showsGlobeKey, traits.inputModeSwitchLabel == nil {
-            Self.textKey("；", size: .medium)
-        } else {
+        } else if traits.showsGlobeKey {
+            // The globe key takes the corner that otherwise holds “、”.
             Self.textKey("、", size: .medium)
+        } else {
+            Self.textKey("；", size: .medium)
         }
         let deleteKey = Key(action: .backspace, label: .symbol("delete.left"), accessibilityLabel: "删除", style: .modifier)
         return [

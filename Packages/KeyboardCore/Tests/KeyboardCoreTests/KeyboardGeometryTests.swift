@@ -14,7 +14,7 @@ private func frames(
     edgeInsets: CGSize = .zero
 ) -> [KeyFrame] {
     var method = LatinInputMethod(layout: .englishQWERTY)
-    method.traits.showsGlobeKey = showsGlobe
+    method.traits.needsGlobeKey = showsGlobe
     _ = method.press(.page(page), contextBefore: "", at: 0)
     return KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing, edgeInsets: edgeInsets)
 }
@@ -85,22 +85,19 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
     #expect(withGlobe.touchFrame == withoutGlobe.touchFrame)
 }
 
-@Test func inputModeSwitchKeySharesTheLeadingCorner() throws {
+@Test func oneGlobeKeySwitchesInputModesAndKeyboards() throws {
     var method = LatinInputMethod(layout: .englishQWERTY)
     method.traits.inputModeSwitchLabel = "中"
     var frames = KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing)
-    let switchKey = try #require(frames.first { $0.key.action == .nextInputMode })
-    #expect(switchKey.key.label == .text("中"))
-    #expect(switchKey.touchFrame == CGRect(x: 48, y: 158, width: 50, height: 50))
+    let globe = try #require(frames.first { $0.key.action == .globe })
+    #expect(globe.key.label == .symbol("globe"))
+    #expect(globe.touchFrame == CGRect(x: 48, y: 158, width: 50, height: 50))
     #expect(isTiled(by: frames))
 
-    method.traits.showsGlobeKey = true
+    method.traits.needsGlobeKey = true
     frames = KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing)
-    #expect(frames.suffix(5).map(\.key.action) == [.page(.numbers), .nextInputMode, .globe, .space, .return])
-    let space = try #require(frames.first { $0.key.action == .space })
-    let returnKey = try #require(frames.first { $0.key.action == .return })
-    #expect(space.touchFrame.width == 200)
-    #expect(returnKey.touchFrame.width == 78)
+    #expect(frames.suffix(4).map(\.key.action) == [.page(.numbers), .globe, .space, .return])
+    #expect(try #require(frames.first { $0.key.action == .globe }).touchFrame == globe.touchFrame)
     #expect(isTiled(by: frames))
 }
 

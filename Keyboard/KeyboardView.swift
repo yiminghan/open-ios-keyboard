@@ -55,8 +55,8 @@ final class KeyboardView: UIView {
         set { alternativesView.onSelect = newValue }
     }
 
-    /// Real UIControl required by UIInputViewController.handleInputModeList(from:with:).
-    let globeButton = UIButton(type: .custom)
+    /// Evaluated when the globe key is held. An empty list keeps the menu closed.
+    var globeMenuItems: (() -> [KeyMenuItem])?
 
     private struct TrackedTouch {
         var keyIndex: Int?
@@ -69,6 +69,8 @@ final class KeyboardView: UIView {
     private static let gridCornerRadius: CGFloat = 14
     private static let repeatDelay: TimeInterval = 0.5
     private static let repeatInterval: TimeInterval = 0.1
+    private static let menuHoldDelay: TimeInterval = 0.35
+    private static let menuMargin: CGFloat = 6
 
     private let contentView = ContainerView()
     private let calloutView = KeyCalloutView()
@@ -83,6 +85,14 @@ final class KeyboardView: UIView {
     private var activeCalloutTouch: UITouch?
     private var calloutDismissWorkItem: DispatchWorkItem?
     private var repeatTimer: Timer?
+    private let menuView = KeyMenuView()
+    private var menuHoldTouch: UITouch?
+    private var menuHoldWorkItem: DispatchWorkItem?
+    /// The touch choosing from the open menu.
+    private var menuTouch: UITouch?
+    private var menuKeyIndex: Int?
+    /// Releasing the hold without choosing leaves the menu open for a tap.
+    private var menuStaysOpenOnRelease = false
     private var lastIsWideLayout = false
 
     private var isWideLayout: Bool {
@@ -118,7 +128,7 @@ final class KeyboardView: UIView {
         alternativesView.isHidden = true
         symbolGridView.isHidden = true
         calloutView.isHidden = true
-        globeButton.accessibilityLabel = "Next keyboard"
+        menuView.isHidden = true
         symbolGridView.onSelect = { [weak self] symbol in
             self?.onKeyPress?(.character(symbol))
         }
@@ -131,8 +141,8 @@ final class KeyboardView: UIView {
             divider.isHidden = true
             contentView.addSubview(divider)
         }
-        addSubview(globeButton)
         addSubview(calloutView)
+        addSubview(menuView)
         registerForTraitChanges([UITraitDisplayScale.self, UITraitUserInterfaceStyle.self]) { (self: Self, _) in
             self.updateContainerAppearance()
             self.setNeedsLayout()
@@ -201,8 +211,14 @@ final class KeyboardView: UIView {
             case .active: .active
             case .prominent: .prominent
             }
-            // globeButton handles accessibility for the system input mode key.
-            view.isAccessibilityElement = key.action != .globe
+            view.accessibilityCustomActions = key.action == .globe
+                ? globeMenuItems?().map { item in
+                    UIAccessibilityCustomAction(name: item.title) { _ in
+                        item.action()
+                        return true
+                    }
+                }
+                : nil
             view.accessibilityLabel = key.accessibilityLabel ?? Self.accessibilityLabel(for: key)
             let isSelectedShift: Bool = if case .shift = key.action, case .symbol(let name) = key.label {
                 name == "shift.fill" || name == "capslock.fill"
@@ -314,10 +330,6 @@ final class KeyboardView: UIView {
                     let offset: CGFloat = width <= 1.05 ? -0.5 : -0.67
                     return RenderedSpec(content: .text(text, size: size, weight: .regular), labelOffsetY: offset)
                 }
-                if case .nextInputMode = key.action {
-                    let size: CGFloat = isCompactHeight ? 16 : 18
-                    return RenderedSpec(content: .text(text, size: size, weight: .regular))
-                }
                 let size: CGFloat = isCompactHeight ? 15 : 16
                 return RenderedSpec(content: .text(text, size: size, weight: .regular))
             }
@@ -383,15 +395,6 @@ final class KeyboardView: UIView {
             return page.rawValue
         case .globe:
             return "Next keyboard"
-        case .nextInputMode:
-            if case .text(let label) = key.label, !label.isEmpty {
-                switch label {
-                case "中": return "Switch to Chinese"
-                case "EN": return "Switch to English"
-                default: return "Switch to \(label)"
-                }
-            }
-            return "Switch input mode"
         case .custom(let id):
             if case .text(let label) = key.label, !label.isEmpty { return label }
             return id
@@ -444,12 +447,6 @@ final class KeyboardView: UIView {
         for (frame, view) in zip(keyFrames, keyViews) {
             view.frame = pixelSnapped(frame.visualFrame)
         }
-        if let globe = keyFrames.first(where: { $0.key.action == .globe }) {
-            globeButton.frame = globe.touchFrame.offsetBy(dx: contentView.frame.minX, dy: contentView.frame.minY)
-            globeButton.isHidden = false
-        } else {
-            globeButton.isHidden = true
-        }
         if let frame = KeyboardGeometry.alternativesFrame(
             for: layout,
             in: layoutSize,
@@ -497,6 +494,7 @@ final class KeyboardView: UIView {
             gridRightColumnDivider.isHidden = true
         }
         updateCallout()
+        updateMenuFrame()
     }
 
     private func pixelSnapped(_ rect: CGRect) -> CGRect {
@@ -511,6 +509,14 @@ final class KeyboardView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         calloutDismissWorkItem?.cancel()
         calloutDismissWorkItem = nil
+        guard menuView.isHidden else {
+            if menuTouch == nil, let touch = touches.first {
+                menuTouch = touch
+                menuStaysOpenOnRelease = false
+                menuView.highlightedIndex = menuView.index(at: touch.location(in: menuView))
+            }
+            return
+        }
         commitTrackedTouches()
         for touch in touches {
             let index = keyIndex(at: touch.location(in: self))
@@ -518,6 +524,9 @@ final class KeyboardView: UIView {
             trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: !isBackspace)
             activeCalloutTouch = touch
             setHighlighted(true, at: index)
+            if index.map({ keys[$0].action == .globe }) ?? false {
+                scheduleMenuHold(for: touch)
+            }
             if isBackspace {
                 onKeyPress?(.backspace)
                 startRepeatingBackspace()
@@ -528,9 +537,20 @@ final class KeyboardView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
+            if touch === menuTouch {
+                let index = menuView.index(at: touch.location(in: menuView))
+                if index != nil {
+                    menuStaysOpenOnRelease = false
+                }
+                menuView.highlightedIndex = index
+                continue
+            }
             guard let tracked = trackedTouches[touch] else { continue }
             let index = keyIndex(at: touch.location(in: self))
             guard index != tracked.keyIndex else { continue }
+            if touch === menuHoldTouch {
+                cancelMenuHold()
+            }
             if !tracked.firesOnRelease {
                 stopRepeatingBackspace()
             }
@@ -545,7 +565,11 @@ final class KeyboardView: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         let hadVisibleCallout = !calloutView.isHidden
         for touch in touches {
-            release(touch, fires: true)
+            if touch === menuTouch {
+                finishMenuTouch()
+            } else {
+                release(touch, fires: true)
+            }
         }
         if hadVisibleCallout && activeCalloutTouch == nil {
             scheduleCalloutDismiss()
@@ -558,9 +582,83 @@ final class KeyboardView: UIView {
         calloutDismissWorkItem?.cancel()
         calloutDismissWorkItem = nil
         for touch in touches {
-            release(touch, fires: false)
+            if touch === menuTouch {
+                dismissMenu()
+            } else {
+                release(touch, fires: false)
+            }
         }
         updateCallout()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // An open menu takes every touch, including those above the keys.
+        menuView.isHidden ? super.hitTest(point, with: event) : self
+    }
+
+    private func scheduleMenuHold(for touch: UITouch) {
+        cancelMenuHold()
+        let workItem = DispatchWorkItem { [weak self, weak touch] in
+            guard let self, let touch, self.menuHoldTouch === touch else { return }
+            self.openMenu(for: touch)
+        }
+        menuHoldTouch = touch
+        menuHoldWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.menuHoldDelay, execute: workItem)
+    }
+
+    private func cancelMenuHold() {
+        menuHoldWorkItem?.cancel()
+        menuHoldWorkItem = nil
+        menuHoldTouch = nil
+    }
+
+    private func openMenu(for touch: UITouch) {
+        cancelMenuHold()
+        guard let index = trackedTouches[touch]?.keyIndex,
+              let items = globeMenuItems?(),
+              !items.isEmpty
+        else { return }
+        // The key stays highlighted while its menu is open, and the hold no longer presses it.
+        trackedTouches[touch] = nil
+        menuKeyIndex = index
+        menuTouch = touch
+        menuStaysOpenOnRelease = true
+        menuView.items = items
+        menuView.isHidden = false
+        updateMenuFrame()
+    }
+
+    private func updateMenuFrame() {
+        guard !menuView.isHidden, let menuKeyIndex, keyViews.indices.contains(menuKeyIndex) else { return }
+        let keyRect = keyViews[menuKeyIndex].convert(keyViews[menuKeyIndex].bounds, to: self)
+        let size = menuView.preferredSize(maxWidth: bounds.width - 2 * Self.menuMargin)
+        let minX = min(max(keyRect.minX, Self.menuMargin), bounds.width - Self.menuMargin - size.width)
+        // The menu may rise over the bar above the keys, but not past the keyboard’s top edge.
+        let minY = max(keyRect.minY - Self.menuMargin - size.height, Self.menuMargin - frame.minY)
+        menuView.frame = pixelSnapped(CGRect(origin: CGPoint(x: minX, y: minY), size: size))
+    }
+
+    private func finishMenuTouch() {
+        menuTouch = nil
+        if let index = menuView.highlightedIndex {
+            let action = menuView.items[index].action
+            dismissMenu()
+            // Invoke last: may mutate layout and rebuild keys re-entrantly.
+            action()
+        } else if !menuStaysOpenOnRelease {
+            dismissMenu()
+        }
+        menuStaysOpenOnRelease = false
+    }
+
+    func dismissMenu() {
+        cancelMenuHold()
+        guard !menuView.isHidden else { return }
+        menuView.isHidden = true
+        menuTouch = nil
+        setHighlighted(false, at: menuKeyIndex)
+        menuKeyIndex = nil
     }
 
     private func scheduleCalloutDismiss() {
@@ -576,6 +674,9 @@ final class KeyboardView: UIView {
     private func release(_ touch: UITouch, fires: Bool) {
         if activeCalloutTouch === touch {
             activeCalloutTouch = nil
+        }
+        if menuHoldTouch === touch {
+            cancelMenuHold()
         }
         guard let tracked = trackedTouches.removeValue(forKey: touch) else { return }
         setHighlighted(false, at: tracked.keyIndex)
@@ -601,6 +702,7 @@ final class KeyboardView: UIView {
         }
         activeCalloutTouch = nil
         calloutView.isHidden = true
+        dismissMenu()
     }
 
     private func updateCallout() {

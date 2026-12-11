@@ -73,7 +73,8 @@ Access.
   to add it. Type an added word again to get the offer to remove it.
 - Hold backspace to keep deleting
 - Return key that takes its label from the text field ("search", "send", ...)
-- Globe key on devices where the system does not show its own
+- One globe key for languages and keyboards: tap for the next language, hold
+  for a menu of languages and "Next Keyboard"
 - Composing input methods: marked text, a scrolling candidate bar, and partial
   commits
 - Simplified Chinese, pinyin on a 9-key pad:

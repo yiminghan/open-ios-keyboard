@@ -319,7 +319,6 @@ private func keysAndAlternativesTileTheKeyboard(_ layout: KeyboardLayout) -> Boo
     }
     #expect(typist.key(.space)?.label == .text("空格"))
     #expect(typist.key(.return)?.label == .symbol("return.left"))
-    #expect(typist.key(.nextInputMode) == nil)
     #expect(typist.key(.globe) == nil)
 
     let numbers = try #require(layout.keys.first { $0.key.action == .page(.numbers) })
@@ -342,17 +341,13 @@ private func keysAndAlternativesTileTheKeyboard(_ layout: KeyboardLayout) -> Boo
 }
 
 @Test(arguments: [false, true], [false, true])
-func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) {
+func thePadShowsOneGlobeKeyForModesAndKeyboards(hasSwitch: Bool, needsGlobe: Bool) {
     let typist = SessionPadTypist(languages: hasSwitch ? [SimplifiedChinese(), English()] : [SimplifiedChinese()])
-    typist.session.traits.showsGlobeKey = showsGlobe
+    typist.session.traits.needsGlobeKey = needsGlobe
     for page in [KeyboardPage.numbers, .symbols, .letters] {
         typist.press(.page(page))
         #expect(keysAndAlternativesTileTheKeyboard(typist.state.layout))
-        #expect((typist.key(.nextInputMode) != nil) == hasSwitch)
-        #expect((typist.key(.globe) != nil) == showsGlobe)
-        if hasSwitch {
-            #expect(typist.key(.nextInputMode)?.label == .text("EN"))
-        }
+        #expect(typist.state.layout.keys.count { $0.key.action == .globe } == (hasSwitch || needsGlobe ? 1 : 0))
     }
     typist.type("ni")
     #expect(keysAndAlternativesTileTheKeyboard(typist.state.layout))
@@ -438,12 +433,12 @@ func thePadMakesRoomForTheSwitchAndGlobeKeys(hasSwitch: Bool, showsGlobe: Bool) 
 @Test func switchingAwayCommitsThePinyin() {
     let typist = SessionPadTypist(languages: [SimplifiedChinese(), English()])
     typist.type("nihao")
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     #expect(typist.session.activeMode.id == InputModeID(language: "en", keyboardType: "qwerty"))
     #expect(typist.host.text == "nihao")
     #expect(typist.host.markedText == "")
 
-    typist.press(.nextInputMode)
+    typist.press(.globe)
     typist.type("wo")
     typist.host.apply(typist.session.endComposition(contextBefore: typist.host.text))
     #expect(typist.host.text == "nihaowo")
