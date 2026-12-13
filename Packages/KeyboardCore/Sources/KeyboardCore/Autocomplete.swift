@@ -367,8 +367,12 @@ public struct Autocomplete: Sendable {
         character.isLetter || apostrophes.contains(character)
     }
 
-    private static func isValidUserWord(_ word: String) -> Bool {
+    public static func isValidUserWord(_ word: String) -> Bool {
         word.count > 1 && word.allSatisfy(isWordCharacter)
+    }
+
+    public static func normalizedUserWordKey(_ word: String) -> String {
+        key(for: word)
     }
 
     private static let plainVowels: Set<UInt8> = [
@@ -451,7 +455,7 @@ extension Autocomplete {
         static let wrongLetterMax = 1.8
         /// Vowel confusion ("fuld" -> "fold", "definately" -> "definitely") spans wider key distances.
         static let wrongVowelMax = 1.05
-        static let firstLetterPenalty = 0.4
+        static let firstLetterPenalty = 0.2
         /// Small, so a contraction ranks just behind an otherwise equally likely plain word.
         static let missingApostrophe = 0.05
         static let unfinishedWordPenalty = 0.1
@@ -475,6 +479,12 @@ extension Autocomplete {
     private static let minLengthForTwoMistakes = 4
     private static let maxLengthForTwoMistakes = 16
     private static let autoReplaceMaxRank = 12_000
+    /// Listed 2-letter entries rarer than this (e.g. "mu", "ti", "om") can still yield to a direct-neighbor
+    /// ultra-common 2-letter word ("my", "to", "on") when typed lowercase.
+    private static let rareTwoLetterOverrideMinRank = 7_500
+    private static let twoLetterMaxTargetRank = 45
+    private static let twoLetterMaxScore = 1.46
+    private static let directNeighborKeyMaxDistance = 1.05
 
     private func corrections(for typed: Substring, in contextBefore: String) -> Corrections {
         guard !typed.isEmpty, Self.isStandaloneWord(typed, in: contextBefore) else { return .none }
@@ -504,12 +514,19 @@ extension Autocomplete {
                plain.rank >= Self.contractionDominanceRatio * max(contraction.rank, 1) {
                 return Corrections(words: [contraction.word], replaceTyped: true)
             }
+            if key.count == 2, plain.rank >= Self.rareTwoLetterOverrideMinRank,
+               let twoLetter = twoLetterCorrection(for: key, typed: typed, in: contextBefore) {
+                return twoLetter
+            }
             return .none
         }
         let typedHasCapital = typed.contains(where: \.isUppercase)
         if let contraction = contractionsWithoutApostrophe.mostCommon(for: key),
            typedHasCapital || !Self.isMultiLetterAllCaps(contraction.word.prefix { !Self.apostrophes.contains($0) }) {
             return Corrections(words: [contraction.word], replaceTyped: true)
+        }
+        if key.count == 2, let twoLetter = twoLetterCorrection(for: key, typed: typed, in: contextBefore) {
+            return twoLetter
         }
 
         let unfinishedWordScore = unfinishedWordScore(for: key)
@@ -584,6 +601,39 @@ extension Autocomplete {
             Correction(word: $0.key, score: $0.value.score, rank: $0.value.rank, isUserWord: $0.value.isUserWord)
         }
             .sorted { ($0.score, $0.word) < ($1.score, $1.word) }
+    }
+
+    /// Direct-neighbor single-key slips on the commonest 2-letter words ("mu" -> "my", "ti" -> "to").
+    private func twoLetterCorrection(for key: String, typed: Substring, in contextBefore: String) -> Corrections? {
+        guard !Self.isMultiLetterAllCaps(typed), !Self.hasDeliberateCapital(typed, in: contextBefore) else {
+            return nil
+        }
+        let bytes = Array(key.utf8)
+        guard bytes.count == 2, bytes.allSatisfy({ Self.plainLetters.contains($0) }) else { return nil }
+
+        var best: Correction?
+        var candidate = bytes
+        for index in 0..<2 {
+            let original = bytes[index]
+            for neighbor in Self.neighbors(of: original)
+                where Self.keyDistance(from: original, to: neighbor) <= Self.directNeighborKeyMaxDistance {
+                candidate[index] = neighbor
+                let candidateKey = String(decoding: candidate, as: UTF8.self)
+                guard let entry = entries.mostCommon(for: candidateKey),
+                      entry.rank < Self.twoLetterMaxTargetRank,
+                      !entry.word.contains(where: \.isUppercase) else { continue }
+                let score = Self.wrongLetterCost(original, insteadOf: neighbor)
+                    + Self.firstLetterPenalty(at: index)
+                    + Cost.rarity(ofRank: entry.rank)
+                guard score <= Self.twoLetterMaxScore else { continue }
+                if best == nil || (score, entry.word) < (best!.score, best!.word) {
+                    best = Correction(word: entry.word, score: score, rank: entry.rank, isUserWord: false)
+                }
+            }
+            candidate[index] = original
+        }
+        guard let best else { return nil }
+        return Corrections(words: [best.word], replaceTyped: true)
     }
 
     private typealias MistakeBody = (_ candidate: [UInt8], _ cost: Double) -> Void

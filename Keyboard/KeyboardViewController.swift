@@ -3,7 +3,6 @@ import UIKit
 import UniformTypeIdentifiers
 
 final class KeyboardViewController: UIInputViewController {
-    private static let userWordsKey = "userWords"
     private static let englishID = English().id
     private static let chineseID = SimplifiedChinese().id
     private static let idleChinesePunctuation: [Candidate] = ["，", "。", "？", "！", "、", "：", "；", "……"]
@@ -29,6 +28,32 @@ final class KeyboardViewController: UIInputViewController {
     )
     private let emojiRecentsStore = EmojiRecentsStore(defaults: KeyboardViewController.localDefaults)
     private let textEmojiRecentsStore = TextEmojiRecentsStore(defaults: KeyboardViewController.localDefaults)
+    private lazy var pinyinPreferencesStore = PinyinNineKeyPreferenceStore(
+        sharedDefaults: sharedDefaults,
+        localDefaults: Self.localDefaults,
+        onDidPersist: {
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(PinyinNineKeyPreferenceStore.didChangeNotificationName as CFString),
+                nil,
+                nil,
+                true
+            )
+        }
+    )
+    private lazy var englishUserWordsStore = EnglishUserWordsStore(
+        sharedDefaults: sharedDefaults,
+        localDefaults: Self.localDefaults,
+        onDidPersist: {
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(EnglishUserWordsStore.didChangeNotificationName as CFString),
+                nil,
+                nil,
+                true
+            )
+        }
+    )
     private var emojiCatalog: EmojiCatalog?
     private var emojiPresentation: EmojiPresentation = .hidden
     private var searchSession: KeyboardSession?
@@ -39,7 +64,11 @@ final class KeyboardViewController: UIInputViewController {
     private var keyboardAlignment: KeyboardAlignment = .full
     private var foldedWidth: CGFloat?
     private var lastOneHandedLayout: OneHandedLayout?
-    private let session = KeyboardSession(
+    private lazy var session = KeyboardSession(
+        registry: InputModeRegistry(languages: [
+            English(),
+            SimplifiedChinese(preferences: pinyinPreferencesStore),
+        ]),
         preferences: UserDefaultsInputModePreferences(defaults: KeyboardViewController.localDefaults)
     )
     private var autocomplete: Autocomplete?
@@ -164,7 +193,7 @@ final class KeyboardViewController: UIInputViewController {
         session.onUserWordsDidChange = { [weak self] languageID, userWords in
             guard let self, languageID == Self.englishID else { return }
             autocomplete?.userWords = userWords
-            Self.localDefaults.set(userWords, forKey: Self.userWordsKey)
+            englishUserWordsStore.replaceAll(userWords)
         }
 
         settings = KeyboardSettings.load(from: sharedDefaults)
@@ -644,8 +673,8 @@ final class KeyboardViewController: UIInputViewController {
     private func loadAutocomplete() {
         Task { [weak self] in
             var autocomplete = await Task.detached(priority: .userInitiated) { Autocomplete.english }.value
-            autocomplete.userWords = Self.localDefaults.stringArray(forKey: Self.userWordsKey) ?? []
             guard let self else { return }
+            autocomplete.userWords = englishUserWordsStore.allWords
             autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
             setAutocomplete(autocomplete)
             render()
@@ -682,7 +711,7 @@ final class KeyboardViewController: UIInputViewController {
         case .add(let word): autocomplete.addUserWord(word)
         case .remove(let word): autocomplete.removeUserWord(word)
         }
-        Self.localDefaults.set(autocomplete.userWords, forKey: Self.userWordsKey)
+        englishUserWordsStore.replaceAll(autocomplete.userWords)
         setAutocomplete(autocomplete)
         render()
     }
@@ -717,8 +746,14 @@ final class KeyboardViewController: UIInputViewController {
         if let syncedAlignment = alignmentStore.syncFromShared() {
             keyboardAlignment = syncedAlignment
         }
-        if var autocomplete, autocomplete.autoCapitalizesWords != settings.allowsWordAutoCapitalization {
+        pinyinPreferencesStore.syncFromShared()
+        let userWordsSynced = englishUserWordsStore.syncFromShared()
+        if var autocomplete,
+           autocomplete.autoCapitalizesWords != settings.allowsWordAutoCapitalization || userWordsSynced {
             autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
+            if userWordsSynced {
+                autocomplete.userWords = englishUserWordsStore.allWords
+            }
             setAutocomplete(autocomplete)
         }
         StickerRenderer.shared.invalidateCustomCache()

@@ -25,11 +25,18 @@ public struct PinyinMatch: Equatable, Sendable {
 }
 
 public struct PinyinAnalysis: Equatable, Sendable {
+    struct CandidateReading: Equatable, Sendable {
+        var syllables: [String]
+        var isComplete: Bool
+    }
+
     /// The likeliest reading per syllable ("v" for ü), each only as far as
     /// typed: an unfinished syllable is cut short, an initial is just "zh".
     public var reading: [String] = []
     /// Best first: whole input, then shorter leading parts, initials words interleaved.
     public var candidates: [PinyinMatch] = []
+    /// Parallel to `candidates`: the syllable reading and completeness for each match.
+    var candidateReadings: [CandidateReading] = []
 }
 
 public struct PinyinReading: Equatable, Sendable {
@@ -212,9 +219,9 @@ private struct Query {
 
     struct Offer {
         enum Source {
-            case text(String)
+            case text(String, reading: [String], isComplete: Bool)
             case entry(Int)
-            case abbreviated(Int)
+            case abbreviated(Int, Typed)
         }
 
         var source: Source
@@ -637,8 +644,10 @@ private struct Query {
             position = step.end
         }
 
-        let candidates = candidates(
+        let result = candidates(
             sentence: pieces > 1 && isReadable ? sentence : nil,
+            sentenceReading: reading,
+            sentenceIsComplete: !stopsInsideASyllable,
             sentenceScore: path[0].score,
             steps: steps,
             exactFromStart: exactFromStart,
@@ -649,7 +658,11 @@ private struct Query {
             // Unfinished input may be initials: 5849 reads kui'y, yet may mean 今天.
             offersLeadingInitials: !isInFull || stopsInsideASyllable
         )
-        return PinyinAnalysis(reading: reading, candidates: candidates)
+        return PinyinAnalysis(
+            reading: reading,
+            candidates: result.candidates,
+            candidateReadings: result.candidateReadings
+        )
     }
 
     /// Full-pinyin kinds in fixed order (sentence, whole input, leading words,
@@ -658,6 +671,8 @@ private struct Query {
     /// ending on a whole syllable (fangan must not offer 方案 for f'a).
     func candidates(
         sentence: String?,
+        sentenceReading: [String],
+        sentenceIsComplete: Bool,
         sentenceScore: Double,
         steps: [Step],
         exactFromStart: [Range<Int>],
@@ -666,13 +681,19 @@ private struct Query {
         abbreviations: Abbreviations,
         readsInFull: Bool,
         offersLeadingInitials: Bool
-    ) -> [PinyinMatch] {
+    ) -> (candidates: [PinyinMatch], candidateReadings: [PinyinAnalysis.CandidateReading]) {
         // Offers are index positions; text is only decoded for those that make the list.
         func offer(_ entry: Int, weight: Double, codeCount: Int) -> Offer {
             Offer(source: .entry(entry), codeCount: codeCount, total: logProbability(weight) + steps[codeCount].score)
         }
 
-        let first = sentence.map { [Offer(source: .text($0), codeCount: count, total: sentenceScore)] } ?? []
+        let first = sentence.map {
+            [Offer(
+                source: .text($0, reading: sentenceReading, isComplete: sentenceIsComplete),
+                codeCount: count,
+                total: sentenceScore
+            )]
+        } ?? []
 
         var matches: [(entry: Int, score: Double)] = []
         var offersCharacter = false
@@ -733,7 +754,7 @@ private struct Query {
                 let record = index.initialsRecord(at: entry)
                 guard admits(record, at: 0, typed: Typed.initials(1), end: 1) else { continue }
                 group.append(Offer(
-                    source: .abbreviated(entry),
+                    source: .abbreviated(entry, Typed.initials(1)),
                     codeCount: 1,
                     total: logProbability(Double(record.weight) * incompleteFactor) + steps[1].score
                 ))
@@ -744,7 +765,7 @@ private struct Query {
         let floor = steps[0].score - PinyinEngine.abbreviationFloor
         func offers(_ matches: [Abbreviation]) -> [Offer] {
             matches.filter { $0.total >= floor }.map {
-                Offer(source: .abbreviated($0.entry), codeCount: $0.end, total: $0.total)
+                Offer(source: .abbreviated($0.entry, $0.typed), codeCount: $0.end, total: $0.total)
             }
         }
         var abbreviatedWhole = offers(abbreviations.whole)
@@ -799,16 +820,55 @@ private struct Query {
             bestFrom[position] = max(bestFrom[position + 1], inFull[position].total)
         }
         var candidates: [PinyinMatch] = []
+        var candidateReadings: [PinyinAnalysis.CandidateReading] = []
         candidates.reserveCapacity(inFull.count + byInitials.count)
+        candidateReadings.reserveCapacity(inFull.count + byInitials.count)
         var seen: Set<String> = []
         func add(_ offer: Offer) {
-            let text = switch offer.source {
-            case .text(let text): text
-            case .entry(let entry): index.text(of: index.record(at: entry))
-            case .abbreviated(let entry): index.text(of: index.record(of: index.initialsRecord(at: entry)))
+            let text: String
+            let candidateReading: PinyinAnalysis.CandidateReading
+            switch offer.source {
+            case .text(let sentenceText, let reading, let isComplete):
+                text = sentenceText
+                candidateReading = PinyinAnalysis.CandidateReading(syllables: reading, isComplete: isComplete)
+            case .entry(let entry):
+                let record = index.record(at: entry)
+                text = index.text(of: record)
+                guard seen.insert(text).inserted else { return }
+                var syllables = index.syllables(of: record)
+                let isIncomplete = offer.codeCount < record.keyLength
+                if isIncomplete, let last = syllables.last {
+                    syllables[syllables.count - 1] = String(last.prefix(offer.codeCount - record.lastSyllableStart))
+                }
+                candidates.append(PinyinMatch(text: text, codeCount: offer.codeCount))
+                candidateReadings.append(PinyinAnalysis.CandidateReading(syllables: syllables, isComplete: !isIncomplete))
+                return
+            case .abbreviated(let entry, let typed):
+                let initialsRecord = index.initialsRecord(at: entry)
+                let record = index.record(of: initialsRecord)
+                text = index.text(of: record)
+                guard seen.insert(text).inserted else { return }
+                let fullSyllables = index.syllables(of: record)
+                let syllables = fullSyllables.enumerated().map { String($0.element.prefix(typed[$0.offset])) }
+                let isComplete: Bool
+                if fullSyllables.count == 1 {
+                    isComplete = typed[0] == fullSyllables[0].count
+                } else {
+                    let lastIndex = fullSyllables.count - 1
+                    let lastID = index.syllableID(lastIndex, of: initialsRecord)
+                    let lastTyped = typed[lastIndex]
+                    let stopsInside = lastTyped < fullSyllables[lastIndex].count
+                        && lastTyped > 1
+                        && !(lastTyped == 2 && index.syllableHasTwoLetterInitial(lastID))
+                    isComplete = !stopsInside
+                }
+                candidates.append(PinyinMatch(text: text, codeCount: offer.codeCount))
+                candidateReadings.append(PinyinAnalysis.CandidateReading(syllables: syllables, isComplete: isComplete))
+                return
             }
             if seen.insert(text).inserted {
                 candidates.append(PinyinMatch(text: text, codeCount: offer.codeCount))
+                candidateReadings.append(candidateReading)
             }
         }
         var position = 0
@@ -824,7 +884,7 @@ private struct Query {
             add(offer)
         }
         inFull[position...].forEach(add)
-        return candidates
+        return (candidates, candidateReadings)
     }
 }
 
