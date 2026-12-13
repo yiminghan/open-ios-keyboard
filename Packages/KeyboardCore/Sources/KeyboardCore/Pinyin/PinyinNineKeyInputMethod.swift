@@ -17,6 +17,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
 
     /// `nil` without a dictionary: keys still work, with no candidates.
     private let engine: PinyinEngine?
+    private let preferences: PinyinNineKeyPreferenceStore
 
     /// ASCII "2" to "9".
     private var codes: [UInt8] = []
@@ -55,17 +56,25 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         "]", "_", "\\",
     ]
 
-    public init() {
-        self.init(dictionary: try? PinyinDictionary.bundled())
+    public init(preferences: PinyinNineKeyPreferenceStore = PinyinNineKeyPreferenceStore()) {
+        self.init(dictionary: try? PinyinDictionary.bundled(), preferences: preferences)
     }
 
-    public init(dictionary: PinyinDictionary?) {
-        self.init(dictionary: dictionary, coding: .nineKey)
+    public init(
+        dictionary: PinyinDictionary?,
+        preferences: PinyinNineKeyPreferenceStore = PinyinNineKeyPreferenceStore()
+    ) {
+        self.init(dictionary: dictionary, coding: .nineKey, preferences: preferences)
     }
 
     /// Lets parallel tests give each method its own coding copy.
-    init(dictionary: PinyinDictionary?, coding: PinyinKeyCoding) {
+    init(
+        dictionary: PinyinDictionary?,
+        coding: PinyinKeyCoding,
+        preferences: PinyinNineKeyPreferenceStore = PinyinNineKeyPreferenceStore()
+    ) {
         engine = dictionary?.index(for: coding).map(PinyinEngine.init)
+        self.preferences = preferences
     }
 
     public var hasDictionary: Bool { engine != nil }
@@ -129,7 +138,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             if isComposing {
                 guard analysis.candidates.indices.contains(candidate.id),
                       analysis.candidates[candidate.id].text == candidate.text else { return [] }
-                return commit(analysis.candidates[candidate.id])
+                return commitCandidate(at: candidate.id, recordPreference: true)
             }
             guard isPickingPunctuation, Self.punctuation.indices.contains(candidate.id) else { return [] }
             isPickingPunctuation = false
@@ -189,7 +198,9 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         case .space:
             guard isComposing else { return [.insert(" ")] }
             guard let first = analysis.candidates.first else { return commitLetters() }
-            return commit(first)
+            let matchedKey = preferenceKey(forLeadingCodeCount: min(first.codeCount, codes.count))
+            let shouldRecord = !pins.isEmpty || preferences.preference(forKey: matchedKey) != nil
+            return commitCandidate(at: 0, recordPreference: shouldRecord)
 
         case .return:
             return isComposing ? commitLetters() : [.insert("\n")]
@@ -262,6 +273,172 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             // One code before a trailing separator is a whole syllable ("o"), not an initial.
             allowsInitials: !(nextSeparator == codes.count && codes.count - start == 1)
         )
+
+        applyPreferences(using: engine, boundaries: boundaries, pinnedLetters: pinnedLetters)
+    }
+
+    private mutating func applyPreferences(
+        using engine: PinyinEngine,
+        boundaries: Set<Int>,
+        pinnedLetters: [UInt8]
+    ) {
+        let key = PinyinNineKeyPreferenceStore.key(for: codes[...], separators: separators)
+        guard let preference = preferences.preference(forKey: key) else { return }
+
+        let compatibleCandidates = preference.candidates.filter { choice in
+            if choice.reading.isEmpty {
+                return analysis.candidates.contains { $0.text == choice.text && $0.codeCount == codes.count }
+            }
+            return Self.isReadingCompatible(
+                choice.reading,
+                isComplete: choice.readingIsComplete,
+                with: codes,
+                boundaries: boundaries,
+                pinnedLetters: pinnedLetters,
+                coding: engine.index.coding
+            )
+        }
+
+        let compatibleReading: (syllables: [String], isComplete: Bool)? = {
+            guard let syllables = preference.preferredReading,
+                  Self.isReadingCompatible(
+                      syllables,
+                      isComplete: preference.preferredReadingIsComplete,
+                      with: codes,
+                      boundaries: boundaries,
+                      pinnedLetters: pinnedLetters,
+                      coding: engine.index.coding
+                  ) else { return nil }
+            return (syllables, preference.preferredReadingIsComplete)
+        }()
+
+        let topCandidateRevision = compatibleCandidates.first?.revision ?? 0
+        let readingPreferenceLeads = compatibleReading != nil
+            && preference.preferredReadingRevision > topCandidateRevision
+
+        var promotedCandidates: [PinyinMatch] = []
+        var promotedReadings: [PinyinAnalysis.CandidateReading] = []
+        var seen: Set<String> = []
+        var appliedReading: [String]?
+
+        func appendUnique(_ match: PinyinMatch, reading: PinyinAnalysis.CandidateReading) {
+            guard seen.insert(match.text).inserted else { return }
+            promotedCandidates.append(match)
+            promotedReadings.append(reading)
+        }
+
+        if readingPreferenceLeads, let compatibleReading {
+            var readingBoundaries = boundaries
+            var offset = 0
+            for (index, syllable) in compatibleReading.syllables.enumerated() {
+                offset += syllable.utf8.count
+                let isLast = index == compatibleReading.syllables.count - 1
+                if !isLast || compatibleReading.isComplete {
+                    readingBoundaries.insert(offset)
+                }
+            }
+            let readingPinned = compatibleReading.syllables.flatMap { Array($0.utf8) }
+            let readingAnalysis = engine.analyze(
+                PinyinInput(codes: codes, boundaries: readingBoundaries, pinnedLetters: readingPinned)
+            )
+            for (index, match) in readingAnalysis.candidates.enumerated() where match.codeCount == codes.count {
+                let candidateReading = readingAnalysis.candidateReadings.indices.contains(index)
+                    ? readingAnalysis.candidateReadings[index]
+                    : PinyinAnalysis.CandidateReading(
+                        syllables: compatibleReading.syllables,
+                        isComplete: compatibleReading.isComplete
+                    )
+                appendUnique(match, reading: candidateReading)
+            }
+            appliedReading = compatibleReading.syllables
+        }
+
+        for choice in compatibleCandidates {
+            let match = PinyinMatch(text: choice.text, codeCount: codes.count)
+            let reading: PinyinAnalysis.CandidateReading
+            if !choice.reading.isEmpty {
+                reading = PinyinAnalysis.CandidateReading(
+                    syllables: choice.reading,
+                    isComplete: choice.readingIsComplete
+                )
+            } else if let existingIndex = analysis.candidates.firstIndex(where: {
+                $0.text == choice.text && $0.codeCount == codes.count
+            }), analysis.candidateReadings.indices.contains(existingIndex) {
+                reading = analysis.candidateReadings[existingIndex]
+            } else {
+                reading = PinyinAnalysis.CandidateReading(syllables: [], isComplete: true)
+            }
+            appendUnique(match, reading: reading)
+            if appliedReading == nil, !reading.syllables.isEmpty {
+                appliedReading = reading.syllables
+            }
+        }
+
+        guard !promotedCandidates.isEmpty || appliedReading != nil else { return }
+
+        for (index, match) in analysis.candidates.enumerated() {
+            let candidateReading = analysis.candidateReadings.indices.contains(index)
+                ? analysis.candidateReadings[index]
+                : PinyinAnalysis.CandidateReading(syllables: [], isComplete: true)
+            appendUnique(match, reading: candidateReading)
+        }
+
+        let limit = max(engine.candidateLimit, compatibleCandidates.count)
+        if promotedCandidates.count > limit {
+            promotedCandidates.removeLast(promotedCandidates.count - limit)
+            promotedReadings.removeLast(promotedReadings.count - limit)
+        }
+
+        analysis.candidates = promotedCandidates
+        analysis.candidateReadings = promotedReadings
+        if let appliedReading, !appliedReading.isEmpty {
+            analysis.reading = appliedReading
+            if pins.isEmpty,
+               let firstSyllable = appliedReading.first,
+               let index = readings.firstIndex(where: { $0.letters == firstSyllable }),
+               index > 0 {
+                let preferred = readings.remove(at: index)
+                readings.insert(preferred, at: 0)
+            }
+        }
+    }
+
+    private static func isReadingCompatible(
+        _ syllables: [String],
+        isComplete: Bool,
+        with codes: [UInt8],
+        boundaries: Set<Int>,
+        pinnedLetters: [UInt8],
+        coding: PinyinKeyCoding
+    ) -> Bool {
+        guard !syllables.isEmpty else { return false }
+        var letters: [UInt8] = []
+        letters.reserveCapacity(codes.count)
+        var syllableEnds: Set<Int> = []
+        for syllable in syllables {
+            guard !syllable.isEmpty else { return false }
+            letters.append(contentsOf: syllable.utf8)
+            syllableEnds.insert(letters.count)
+        }
+        guard letters.count == codes.count else { return false }
+        for position in 0..<codes.count {
+            if coding.code(forLetter: letters[position]) != codes[position] { return false }
+            if position < pinnedLetters.count, pinnedLetters[position] != letters[position] { return false }
+        }
+        for boundary in boundaries where boundary > 0 && boundary < codes.count {
+            if !syllableEnds.contains(boundary) { return false }
+        }
+        if boundaries.contains(codes.count), !isComplete { return false }
+        return true
+    }
+
+    private func preferenceKey(forLeadingCodeCount covered: Int) -> String {
+        guard covered > 0, covered <= codes.count else { return "" }
+        var matchedSeparators = separators.filter { $0 > 0 && $0 < covered }
+        if covered == codes.count, separators.contains(covered) {
+            matchedSeparators.insert(covered)
+        }
+        return PinyinNineKeyPreferenceStore.key(for: codes.prefix(covered), separators: matchedSeparators)
     }
 
     private mutating func clearComposition() {
@@ -269,6 +446,25 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         separators = []
         pins = []
         refresh()
+    }
+
+    private mutating func commitCandidate(at index: Int, recordPreference: Bool) -> [TextEdit] {
+        guard analysis.candidates.indices.contains(index) else { return [] }
+        let match = analysis.candidates[index]
+        let covered = min(match.codeCount, codes.count)
+        if recordPreference, covered > 0 {
+            let key = preferenceKey(forLeadingCodeCount: covered)
+            let candidateReading = analysis.candidateReadings.indices.contains(index)
+                ? analysis.candidateReadings[index]
+                : nil
+            preferences.recordCandidate(
+                match.text,
+                reading: candidateReading?.syllables ?? [],
+                readingIsComplete: candidateReading?.isComplete ?? true,
+                forKey: key
+            )
+        }
+        return commit(match)
     }
 
     private mutating func commit(_ match: PinyinMatch) -> [TextEdit] {
@@ -293,6 +489,13 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
 
     private mutating func commitLetters() -> [TextEdit] {
         guard isComposing else { return [] }
+        if !pins.isEmpty, !analysis.reading.isEmpty {
+            let key = preferenceKey(forLeadingCodeCount: codes.count)
+            let isComplete = pins.reduce(0, { $0 + $1.letters.count }) == codes.count
+                ? (pins.last?.isComplete ?? true)
+                : (analysis.candidateReadings.first?.isComplete ?? true)
+            preferences.recordReading(analysis.reading, isComplete: isComplete, forKey: key)
+        }
         let letters = compositionLetters
         clearComposition()
         return [.insert(letters)]
@@ -308,7 +511,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
                 break
             }
             text += first.text
-            _ = commit(first)
+            _ = commitCandidate(at: 0, recordPreference: !pins.isEmpty)
         }
         return text.isEmpty ? [] : [.insert(text)]
     }

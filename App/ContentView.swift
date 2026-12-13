@@ -20,6 +20,10 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var keyboardEnabled = Self.isKeyboardEnabled
     @State private var text = ""
+    @State private var learnedChineseCount = 0
+    @State private var englishUserWordsCount = 0
+    @State private var preferencesObserver: DarwinNotificationObserver?
+    @State private var englishWordsObserver: DarwinNotificationObserver?
 
     private static var isKeyboardEnabled: Bool {
         guard let host = Bundle.main.bundleIdentifier else { return false }
@@ -121,6 +125,33 @@ struct ContentView: View {
                     }
                 }
 
+                Section("Languages") {
+                    NavigationLink {
+                        EnglishWordListView()
+                    } label: {
+                        LabeledContent {
+                            if englishUserWordsCount > 0 {
+                                Text("\(englishUserWordsCount)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } label: {
+                            Label("English Word List", systemImage: "text.book.closed")
+                        }
+                    }
+                    NavigationLink {
+                        ChinesePreferencesView()
+                    } label: {
+                        LabeledContent {
+                            if learnedChineseCount > 0 {
+                                Text("\(learnedChineseCount)")
+                                    .foregroundStyle(.secondary)
+                            }
+                        } label: {
+                            Label("9-Key Preferences", systemImage: "character.book.closed")
+                        }
+                    }
+                }
+
                 if keyboardEnabled {
                     Section {
                         TextField("Try your keyboard", text: $text, axis: .vertical)
@@ -139,9 +170,31 @@ struct ContentView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("OpenKeyboard")
+            .onAppear {
+                refreshDictionaryCounts()
+                if preferencesObserver == nil {
+                    preferencesObserver = DarwinNotificationObserver(
+                        name: PinyinNineKeyPreferenceStore.didChangeNotificationName
+                    ) {
+                        refreshDictionaryCounts()
+                    }
+                }
+                if englishWordsObserver == nil {
+                    englishWordsObserver = DarwinNotificationObserver(
+                        name: EnglishUserWordsStore.didChangeNotificationName
+                    ) {
+                        refreshDictionaryCounts()
+                    }
+                }
+            }
+            .onDisappear {
+                preferencesObserver = nil
+                englishWordsObserver = nil
+            }
             .onChange(of: scenePhase) {
                 if scenePhase == .active {
                     keyboardEnabled = Self.isKeyboardEnabled
+                    refreshDictionaryCounts()
                 }
             }
             .onChange(of: autoCapitalize) { notifySettingsChanged() }
@@ -151,6 +204,16 @@ struct ContentView: View {
             .onChange(of: keySoundVolume) { notifySettingsChanged() }
             .onChange(of: mechanicalKeycaps) { notifySettingsChanged() }
         }
+    }
+
+    private func refreshDictionaryCounts() {
+        guard let sharedDefaults = Self.sharedDefaults else {
+            learnedChineseCount = 0
+            englishUserWordsCount = 0
+            return
+        }
+        learnedChineseCount = PinyinNineKeyPreferenceStore(defaults: sharedDefaults).allPreferences.count
+        englishUserWordsCount = EnglishUserWordsStore(defaults: sharedDefaults).allWords.count
     }
 
     /// Types a short word with the selected switch.

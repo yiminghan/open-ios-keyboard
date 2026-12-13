@@ -161,8 +161,14 @@ private let transposedLetters: [(String, String)] = [
 ]
 
 private let nearbyWrongLetters: [(String, String)] = [
-    ("thays", "that's"), ("thay", "that"), ("yhe", "the"), ("abd", "and"), ("definately", "definitely"),
+    ("thays", "that's"), ("thay", "that"), ("yhe", "the"), ("uou", "you"), ("dor", "for"),
+    ("qas", "was"), ("vut", "but"), ("abd", "and"), ("definately", "definitely"),
     ("fuld", "fold"), ("fpld", "fold"), ("responsability", "responsibility"),
+]
+
+private let twoLetterAdjacentTypos: [(String, String)] = [
+    ("mu", "my"), ("bu", "by"), ("ti", "to"), ("tp", "to"), ("om", "on"),
+    ("ia", "is"), ("ir", "it"), ("iy", "it"), ("wr", "we"), ("mw", "me"), ("uo", "up"),
 ]
 
 private let missingLetters: [(String, String)] = [
@@ -182,6 +188,23 @@ private let twoMistakes: [(String, String)] = [
 func correctsMistyping(typed: String, expected: String) {
     #expect(Autocomplete.english.autocorrection(for: typed) == expected)
     #expect(Autocomplete.english.autocorrection(for: "I said " + typed) == expected)
+}
+
+@Test(arguments: twoLetterAdjacentTypos)
+func correctsTwoLetterAdjacentTypos(typed: String, expected: String) {
+    #expect(Autocomplete.english.autocorrection(for: typed) == expected)
+    #expect(Autocomplete.english.autocorrection(for: "I said " + typed) == expected)
+}
+
+@Test func twoLetterCorrectionRespectsCapitalsAndUserWords() {
+    #expect(Autocomplete.english.autocorrection(for: "Mu") == "My")
+    #expect(Autocomplete.english.autocorrection(for: "Hi. Mu") == "My")
+    #expect(Autocomplete.english.autocorrection(for: "I saw Mu") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "MU") == nil)
+
+    var custom = Autocomplete.english
+    custom.userWords = ["mu"]
+    #expect(custom.autocorrection(for: "mu") == nil)
 }
 
 private let listedWordsIncludingContractionHomographs = [
