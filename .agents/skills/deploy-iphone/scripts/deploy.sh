@@ -129,8 +129,40 @@ if [[ -z "$BUILT_PRODUCTS_DIR" || -z "$FULL_PRODUCT_NAME" ]]; then
 fi
 
 APP_PATH="$BUILT_PRODUCTS_DIR/$FULL_PRODUCT_NAME"
-SOURCE_DICT="$BUILT_PRODUCTS_DIR/KeyboardCore_KeyboardCore.bundle/pinyin.dict"
-EMBEDDED_DICT="$APP_PATH/PlugIns/Keyboard.appex/KeyboardCore_KeyboardCore.bundle/pinyin.dict"
+SOURCE_BUNDLE="$BUILT_PRODUCTS_DIR/KeyboardCore_KeyboardCore.bundle"
+EMBEDDED_BUNDLE="$APP_PATH/PlugIns/Keyboard.appex/KeyboardCore_KeyboardCore.bundle"
+
+REQUIRED_FILES=(
+  "pinyin.dict"
+  "en.txt"
+  "Emoji/catalog.json"
+  "Emoji/keywords-en.json"
+  "Emoji/keywords-zh-Hans.json"
+)
+REQUIRED_DIRS=(
+  "KeySounds"
+)
+
+resources_ready() {
+  local rel src dst
+  for rel in "${REQUIRED_FILES[@]}"; do
+    src="$SOURCE_BUNDLE/$rel"
+    dst="$EMBEDDED_BUNDLE/$rel"
+    if [[ ! -f "$dst" ]]; then
+      return 1
+    fi
+    if [[ -f "$src" ]] && ! cmp -s "$src" "$dst"; then
+      return 1
+    fi
+  done
+  for rel in "${REQUIRED_DIRS[@]}"; do
+    dst="$EMBEDDED_BUNDLE/$rel"
+    if [[ ! -d "$dst" ]] || [[ -z "$(ls -A "$dst" 2>/dev/null)" ]]; then
+      return 1
+    fi
+  done
+  return 0
+}
 
 run_build() {
   local actions=("$@")
@@ -148,19 +180,27 @@ if [[ "$CLEAN_BUILD" -eq 1 ]]; then
   run_build clean build
 else
   run_build build
-  if [[ ! -f "$EMBEDDED_DICT" ]] || { [[ -f "$SOURCE_DICT" ]] && ! cmp -s "$SOURCE_DICT" "$EMBEDDED_DICT"; }; then
-    echo "Detected missing or stale pinyin.dict inside Keyboard.appex; re-running clean build..."
+  if ! resources_ready; then
+    echo "Detected missing or stale KeyboardCore resources inside Keyboard.appex; re-running clean build..."
     run_build clean build
   fi
 fi
 
-if [[ ! -f "$EMBEDDED_DICT" ]]; then
-  echo "ERROR: pinyin.dict is still missing at $EMBEDDED_DICT" >&2
-  exit 1
-fi
+for rel in "${REQUIRED_FILES[@]}"; do
+  if [[ ! -f "$EMBEDDED_BUNDLE/$rel" ]]; then
+    echo "ERROR: Required KeyboardCore resource is still missing at $EMBEDDED_BUNDLE/$rel" >&2
+    exit 1
+  fi
+done
+for rel in "${REQUIRED_DIRS[@]}"; do
+  if [[ ! -d "$EMBEDDED_BUNDLE/$rel" ]] || [[ -z "$(ls -A "$EMBEDDED_BUNDLE/$rel" 2>/dev/null)" ]]; then
+    echo "ERROR: Required KeyboardCore resource directory is missing or empty at $EMBEDDED_BUNDLE/$rel" >&2
+    exit 1
+  fi
+done
 
-DICT_SIZE="$(ls -lh "$EMBEDDED_DICT" | awk '{print $5}')"
-echo "Verified Keyboard.appex bundle includes pinyin.dict ($DICT_SIZE)"
+DICT_SIZE="$(ls -lh "$EMBEDDED_BUNDLE/pinyin.dict" | awk '{print $5}')"
+echo "Verified Keyboard.appex bundle includes pinyin.dict ($DICT_SIZE), en.txt, Emoji data, and KeySounds"
 
 echo "Installing $APP_PATH onto $DEVICE_NAME ($UDID)..."
 xcrun devicectl device install app --device "$UDID" "$APP_PATH"
