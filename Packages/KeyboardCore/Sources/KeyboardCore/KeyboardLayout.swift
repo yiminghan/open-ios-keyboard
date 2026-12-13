@@ -104,14 +104,20 @@ public struct KeyboardLayout: Hashable, Sendable {
 
 extension KeySlot {
     public static func bottomRow(pageSwitch: KeyboardPage, traits: HostTraits) -> [KeySlot] {
-        var switchKeys = [Key(.page(pageSwitch))]
         if traits.showsGlobeKey {
             var globe = Key(.globe)
             globe.accessibilityLabel = traits.inputModeSwitchLabel != nil ? "Next language" : nil
-            switchKeys.append(globe)
+            return [
+                KeySlot(.page(pageSwitch), width: .units(1.25)),
+                KeySlot(globe, width: .units(1.15)),
+                KeySlot(.emoji, width: .units(1.15)),
+                KeySlot(.space, width: .flexible),
+                KeySlot(.return, width: .units(2.25)),
+            ]
         }
-        let switchWidthInUnits = 2.5 / Double(switchKeys.count)
-        return switchKeys.map { KeySlot($0, width: .units(switchWidthInUnits)) } + [
+        return [
+            KeySlot(.page(pageSwitch), width: .units(1.25)),
+            KeySlot(.emoji, width: .units(1.25)),
             KeySlot(.space, width: .flexible),
             KeySlot(.return, width: .units(2.5)),
         ]

@@ -97,6 +97,11 @@ struct ContentView: View {
                     Toggle(isOn: $mechanicalKeycaps) {
                         Label("Mechanical Keycaps", systemImage: "keyboard")
                     }
+                    NavigationLink {
+                        StickerStudioView()
+                    } label: {
+                        Label("Stickers", systemImage: "sparkles.rectangle.stack")
+                    }
                 }
 
                 Section("Typing") {

@@ -1,5 +1,6 @@
 import KeyboardCore
 import UIKit
+import UniformTypeIdentifiers
 
 final class KeyboardViewController: UIInputViewController {
     private static let userWordsKey = "userWords"
@@ -15,11 +16,25 @@ final class KeyboardViewController: UIInputViewController {
     private static let barDockInset: CGFloat = 56
     private static let targetOuterSideMargin: CGFloat = 6.5
 
+    private enum EmojiPresentation: Equatable {
+        case hidden
+        case picker(originModeID: InputModeID)
+        case search(originModeID: InputModeID)
+    }
+
     private let sharedDefaults = KeyboardSettings.sharedDefaults()
     private lazy var alignmentStore = KeyboardAlignmentStore(
         sharedDefaults: sharedDefaults,
         localDefaults: Self.localDefaults
     )
+    private let emojiRecentsStore = EmojiRecentsStore(defaults: KeyboardViewController.localDefaults)
+    private let textEmojiRecentsStore = TextEmojiRecentsStore(defaults: KeyboardViewController.localDefaults)
+    private var emojiCatalog: EmojiCatalog?
+    private var emojiPresentation: EmojiPresentation = .hidden
+    private var searchSession: KeyboardSession?
+    private var searchQuery = ""
+    private var searchMarkedText = ""
+
     private var settings = KeyboardSettings()
     private var keyboardAlignment: KeyboardAlignment = .full
     private var foldedWidth: CGFloat?
@@ -35,6 +50,30 @@ final class KeyboardViewController: UIInputViewController {
     private let keyboardView = KeyboardView()
     private let suggestionBar = SuggestionBar()
     private let candidateBar = CandidateBarView()
+    private let emojiSearchBar = EmojiSearchBarView()
+    private lazy var emojiKeyboardView: EmojiKeyboardView = {
+        let view = EmojiKeyboardView(catalog: emojiCatalog ?? .shared)
+        view.isHidden = true
+        view.onSelectEmoji = { [weak self] emoji in
+            self?.insertEmoji(emoji, refreshPickerRecents: false)
+        }
+        view.onSelectTextEmoji = { [weak self] textEmoji in
+            self?.insertTextEmoji(textEmoji)
+        }
+        view.onSelectSticker = { [weak self] sticker in
+            self?.copyStickerToPasteboard(sticker)
+        }
+        view.onOpenSearch = { [weak self] in
+            self?.enterEmojiSearch()
+        }
+        view.onDismiss = { [weak self] in
+            self?.dismissEmoji()
+        }
+        view.onBackspace = { [weak self] in
+            self?.handleEmojiBackspace()
+        }
+        return view
+    }()
     private lazy var leftDockButton = OneHandedBarButton(
         symbolName: "keyboard.onehanded.left",
         accessibilityLabel: "Shift keyboard left"
@@ -73,8 +112,31 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView.onSelectAlternative = { [weak self] alternative in
             guard let self else { return }
             keySoundPlayer.play(.down)
-            apply(session.selectAlternative(alternative, contextBefore: contextBefore, at: now))
+            if case .search = emojiPresentation, let searchSession {
+                applySearchEdits(searchSession.selectAlternative(alternative, contextBefore: searchQuery, at: now))
+            } else {
+                apply(session.selectAlternative(alternative, contextBefore: contextBefore, at: now))
+            }
         }
+
+        emojiSearchBar.onBack = { [weak self] in
+            self?.returnToEmojiPicker()
+        }
+        emojiSearchBar.onDone = { [weak self] in
+            self?.dismissEmoji()
+        }
+        emojiSearchBar.onClear = { [weak self] in
+            self?.clearEmojiSearch()
+        }
+        emojiSearchBar.onSelectEmoji = { [weak self] emoji in
+            self?.insertEmoji(emoji, refreshPickerRecents: false)
+        }
+        emojiSearchBar.onSelectCandidate = { [weak self] candidate in
+            guard let self, let searchSession else { return }
+            keySoundPlayer.play(.down)
+            applySearchEdits(searchSession.select(candidate, contextBefore: searchQuery, at: now))
+        }
+        emojiSearchBar.isHidden = true
 
         candidateBar.onSelect = { [weak self] candidate in
             guard let self else { return }
@@ -109,6 +171,7 @@ final class KeyboardViewController: UIInputViewController {
         keyboardAlignment = alignmentStore.load()
         foldedWidth = alignmentStore.loadFoldedWidth()
         loadAutocomplete()
+        loadEmojiCatalog()
         observeSettingsChanges()
 
         gutterView.onSelectAlignment = { [weak self] alignment in
@@ -126,6 +189,7 @@ final class KeyboardViewController: UIInputViewController {
         topBarContainer.translatesAutoresizingMaskIntoConstraints = false
         suggestionBar.translatesAutoresizingMaskIntoConstraints = false
         candidateBar.translatesAutoresizingMaskIntoConstraints = false
+        emojiSearchBar.translatesAutoresizingMaskIntoConstraints = false
         keyboardView.translatesAutoresizingMaskIntoConstraints = false
         leftDockButton.translatesAutoresizingMaskIntoConstraints = false
         rightDockButton.translatesAutoresizingMaskIntoConstraints = false
@@ -139,6 +203,7 @@ final class KeyboardViewController: UIInputViewController {
         dockContainer.addSubview(topBarContainer)
         topBarContainer.addSubview(suggestionBar)
         topBarContainer.addSubview(candidateBar)
+        topBarContainer.addSubview(emojiSearchBar)
         topBarContainer.addSubview(leftDockButton)
         topBarContainer.addSubview(rightDockButton)
         dockContainer.addSubview(keyboardView)
@@ -184,6 +249,10 @@ final class KeyboardViewController: UIInputViewController {
             candidateBar.rightAnchor.constraint(equalTo: suggestionBar.rightAnchor),
             candidateBar.topAnchor.constraint(equalTo: suggestionBar.topAnchor),
             candidateBar.bottomAnchor.constraint(equalTo: suggestionBar.bottomAnchor),
+            emojiSearchBar.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor),
+            emojiSearchBar.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor),
+            emojiSearchBar.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            emojiSearchBar.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
             leftDockButton.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor, constant: 8),
             leftDockButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
             leftDockButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
@@ -224,6 +293,15 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         keySoundPlayer.deactivate()
         keyboardView.dismissMenu()
+        if emojiPresentation != .hidden {
+            emojiKeyboardView.stopRepeatingActions()
+            emojiPresentation = .hidden
+            searchSession = nil
+            searchQuery = ""
+            searchMarkedText = ""
+            emojiKeyboardView.isHidden = true
+            emojiSearchBar.isHidden = true
+        }
         apply(session.endComposition(contextBefore: contextBefore))
     }
 
@@ -246,7 +324,11 @@ final class KeyboardViewController: UIInputViewController {
         let isDocked = lastOneHandedLayout?.activeAlignment != .full
         let useSystemShell = !isDocked && (view.safeAreaInsets.bottom > 0 || view.bounds.width < screenWidth)
         mechanicalChassisView.isHidden = useSystemShell
-        topBarContainer.overrideUserInterfaceStyle = useSystemShell ? .unspecified : (theme.isLightCase ? .light : .dark)
+        let uiStyle: UIUserInterfaceStyle = useSystemShell ? .unspecified : (theme.isLightCase ? .light : .dark)
+        topBarContainer.overrideUserInterfaceStyle = uiStyle
+        if emojiKeyboardView.superview != nil {
+            emojiKeyboardView.overrideUserInterfaceStyle = uiStyle
+        }
         guard !useSystemShell else { return }
         mechanicalChassisView.frame = dockContainer.bounds
         mechanicalChassisView.layer.cornerRadius = isDocked || topBarContainer.bounds.height == 0 ? 13 : 26
@@ -311,6 +393,14 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handle(_ key: KeyAction) {
+        if case .search = emojiPresentation {
+            handleEmojiSearchKey(key)
+            return
+        }
+        if key == .emoji {
+            openEmojiPicker()
+            return
+        }
         if key == .globe, session.enabledModes.count < 2 {
             advanceToNextInputMode()
             return
@@ -320,6 +410,15 @@ final class KeyboardViewController: UIInputViewController {
 
     /// With a single input mode a tap already changes keyboards, so there is nothing to list.
     private var globeMenuItems: [KeyMenuItem] {
+        if case .search = emojiPresentation, let searchSession {
+            guard searchSession.enabledModes.count > 1 else { return [] }
+            return searchSession.enabledModes.map { mode in
+                KeyMenuItem(title: mode.name, isSelected: mode.id == searchSession.activeMode.id) { [weak self] in
+                    guard let self, let searchSession = self.searchSession else { return }
+                    self.applySearchEdits(searchSession.activate(mode.id, contextBefore: self.searchQuery))
+                }
+            }
+        }
         guard session.enabledModes.count > 1 else { return [] }
         let modeItems = session.enabledModes.map { mode in
             KeyMenuItem(title: mode.name, isSelected: mode.id == session.activeMode.id) { [weak self] in
@@ -331,6 +430,215 @@ final class KeyboardViewController: UIInputViewController {
             self?.advanceToNextInputMode()
         }
         return modeItems + [nextKeyboard]
+    }
+
+    private func loadEmojiCatalog() {
+        Task { [weak self] in
+            let catalog = await Task.detached(priority: .utility) { EmojiCatalog.shared }.value
+            guard let self else { return }
+            self.emojiCatalog = catalog
+        }
+    }
+
+    private func ensureEmojiKeyboardMounted() {
+        guard emojiKeyboardView.superview == nil else { return }
+        emojiKeyboardView.translatesAutoresizingMaskIntoConstraints = false
+        dockContainer.addSubview(emojiKeyboardView)
+        NSLayoutConstraint.activate([
+            emojiKeyboardView.leftAnchor.constraint(equalTo: dockContainer.leftAnchor),
+            emojiKeyboardView.rightAnchor.constraint(equalTo: dockContainer.rightAnchor),
+            emojiKeyboardView.topAnchor.constraint(equalTo: dockContainer.topAnchor),
+            emojiKeyboardView.bottomAnchor.constraint(equalTo: dockContainer.bottomAnchor),
+        ])
+    }
+
+    private func openEmojiPicker() {
+        keyboardView.dismissMenu()
+        apply(session.endComposition(contextBefore: contextBefore))
+        ensureEmojiKeyboardMounted()
+        emojiPresentation = .picker(originModeID: session.activeMode.id)
+        searchSession = nil
+        searchQuery = ""
+        searchMarkedText = ""
+        emojiKeyboardView.recentEmojis = emojiRecentsStore.load()
+        emojiKeyboardView.recentTextEmojis = textEmojiRecentsStore.load()
+        emojiKeyboardView.resetToStart()
+        render()
+    }
+
+    private func enterEmojiSearch() {
+        let originModeID: InputModeID = switch emojiPresentation {
+        case .picker(let id), .search(let id): id
+        case .hidden: session.activeMode.id
+        }
+        emojiKeyboardView.stopRepeatingActions()
+        let searchTraits = HostTraits(
+            autocapitalization: .none,
+            returnKeyType: .search,
+            needsGlobeKey: false,
+            allowsAutocorrection: false
+        )
+        let newSearchSession = KeyboardSession(
+            registry: session.registry,
+            preferences: InMemoryInputModePreferences(
+                enabledModeIDs: session.enabledModes.map(\.id),
+                activeModeID: session.activeMode.id
+            ),
+            traits: searchTraits
+        )
+        newSearchSession.contextDidChange("")
+        searchSession = newSearchSession
+        searchQuery = ""
+        searchMarkedText = ""
+        emojiPresentation = .search(originModeID: originModeID)
+        render()
+    }
+
+    private func returnToEmojiPicker() {
+        let originModeID: InputModeID = switch emojiPresentation {
+        case .picker(let id), .search(let id): id
+        case .hidden: session.activeMode.id
+        }
+        keyboardView.dismissMenu()
+        searchSession = nil
+        searchQuery = ""
+        searchMarkedText = ""
+        ensureEmojiKeyboardMounted()
+        emojiPresentation = .picker(originModeID: originModeID)
+        emojiKeyboardView.recentEmojis = emojiRecentsStore.load()
+        render()
+    }
+
+    private func dismissEmoji() {
+        keyboardView.dismissMenu()
+        emojiKeyboardView.stopRepeatingActions()
+        searchSession = nil
+        searchQuery = ""
+        searchMarkedText = ""
+        emojiPresentation = .hidden
+        render()
+    }
+
+    private func clearEmojiSearch() {
+        guard let searchSession else { return }
+        keySoundPlayer.play(.down, keyClass: .backspace)
+        _ = searchSession.endComposition(contextBefore: searchQuery)
+        searchQuery = ""
+        searchMarkedText = ""
+        searchSession.contextDidChange("")
+        render()
+    }
+
+    private func handleEmojiBackspace() {
+        keySoundPlayer.play(.down, keyClass: .backspace)
+        textDocumentProxy.deleteBackward()
+        apply(session.contextDidChange(contextBefore))
+    }
+
+    private func insertEmoji(_ emoji: String, refreshPickerRecents: Bool) {
+        keySoundPlayer.play(.down, keyClass: .regular)
+        textDocumentProxy.insertText(emoji)
+        let updatedRecents = emojiRecentsStore.record(emoji)
+        if refreshPickerRecents {
+            emojiKeyboardView.recentEmojis = updatedRecents
+        }
+        apply(session.contextDidChange(contextBefore))
+    }
+
+    private func insertTextEmoji(_ textEmoji: String) {
+        keySoundPlayer.play(.down, keyClass: .regular)
+        textDocumentProxy.insertText(textEmoji)
+        _ = textEmojiRecentsStore.record(textEmoji)
+        apply(session.contextDidChange(contextBefore))
+    }
+
+    private func copyStickerToPasteboard(_ sticker: StickerItem) {
+        keySoundPlayer.play(.down, keyClass: .regular)
+        let isChinese = session.activeMode.language.id == Self.chineseID
+        guard hasFullAccess else {
+            emojiKeyboardView.showStickerToast(
+                isChinese ? "请在设置中开启完全访问以复制贴纸" : "Enable Allow Full Access in Settings to copy stickers"
+            )
+            return
+        }
+        guard let pngData = StickerRenderer.shared.pasteboardPNGData(for: sticker) else {
+            emojiKeyboardView.showStickerToast(
+                isChinese ? "贴纸复制失败" : "Could not copy sticker"
+            )
+            return
+        }
+        UIPasteboard.general.setData(pngData, forPasteboardType: UTType.png.identifier)
+        emojiKeyboardView.showStickerToast(
+            isChinese ? "已复制！点击输入框粘贴" : "Copied! Tap text field → Paste"
+        )
+    }
+
+    private func handleEmojiSearchKey(_ key: KeyAction) {
+        guard let searchSession else { return }
+        if key == .emoji {
+            returnToEmojiPicker()
+            return
+        }
+        if key == .globe {
+            guard searchSession.enabledModes.count > 1 else { return }
+            applySearchEdits(searchSession.press(.globe, contextBefore: searchQuery, at: now))
+            return
+        }
+        if key == .return, searchSession.state.composition == nil {
+            return
+        }
+        applySearchEdits(searchSession.press(key, contextBefore: searchQuery, at: now))
+    }
+
+    private func applySearchEdits(_ edits: [TextEdit]) {
+        for edit in edits {
+            switch edit {
+            case .insert(let text):
+                let sanitized = text.replacingOccurrences(of: "\n", with: "")
+                searchQuery += sanitized
+            case .deleteBackward:
+                if !searchQuery.isEmpty {
+                    searchQuery.removeLast()
+                }
+            case .setMarkedText(let text):
+                searchMarkedText = text
+            }
+        }
+        render()
+    }
+
+    private func currentEmojiSearchResults(originModeID: InputModeID, activeModeID: InputModeID) -> [String] {
+        let catalog = emojiCatalog ?? .shared
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMarked = searchMarkedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedQuery.isEmpty && trimmedMarked.isEmpty {
+            let recents = emojiRecentsStore.load()
+            return recents.isEmpty ? EmojiCatalog.defaultPopularEmojis : recents
+        }
+
+        var searchLanguages: [String] = []
+        let candidateLanguages = EmojiCatalog.searchLanguageIDs(for: originModeID.language)
+            + EmojiCatalog.searchLanguageIDs(for: activeModeID.language)
+        for id in candidateLanguages where !searchLanguages.contains(id) {
+            searchLanguages.append(id)
+        }
+
+        if !trimmedMarked.isEmpty, let searchSession {
+            let candidateTexts = searchSession.state.candidates.prefix(5).map(\.text)
+            let strippedMarked = trimmedMarked.replacingOccurrences(of: "'", with: "")
+            if let firstCandidate = candidateTexts.first {
+                let primary = trimmedQuery + firstCandidate
+                var extras = candidateTexts.dropFirst().map { trimmedQuery + $0 }
+                extras.append(trimmedQuery + strippedMarked)
+                if !trimmedQuery.isEmpty {
+                    extras.append(trimmedQuery)
+                }
+                return catalog.search(primary, languageIDs: searchLanguages, extraQueries: extras)
+            }
+            return catalog.search(trimmedQuery + strippedMarked, languageIDs: searchLanguages)
+        }
+
+        return catalog.search(trimmedQuery, languageIDs: searchLanguages)
     }
 
     private func loadAutocomplete() {
@@ -413,6 +721,10 @@ final class KeyboardViewController: UIInputViewController {
             autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
             setAutocomplete(autocomplete)
         }
+        StickerRenderer.shared.invalidateCustomCache()
+        if emojiKeyboardView.superview != nil {
+            emojiKeyboardView.reloadStickers()
+        }
         render()
         apply(session.contextDidChange(contextBefore))
     }
@@ -421,10 +733,7 @@ final class KeyboardViewController: UIInputViewController {
         guard alignment != keyboardAlignment else { return }
         keyboardAlignment = alignment
         alignmentStore.save(alignment)
-        let state = session.state
-        let showsTopBar = shouldShowTopBar(for: state, allowsAutocorrection: currentAllowsAutocorrection)
-        updateOneHandedLayout(showsCandidateBar: showsTopBar, animated: animated)
-        updateKeysHeight(for: state)
+        render(animatedOneHanded: animated)
     }
 
     private var currentAllowsAutocorrection: Bool {
@@ -446,7 +755,12 @@ final class KeyboardViewController: UIInputViewController {
         keysHeightConstraint?.constant = CGFloat(state.layout.rows) * pitch - bottomTrim
     }
 
-    private func updateOneHandedLayout(showsCandidateBar: Bool, animated: Bool) {
+    private func updateOneHandedLayout(
+        showsCandidateBar: Bool,
+        overrideBarHeight: CGFloat? = nil,
+        allowsFullWidthDockButtons: Bool = true,
+        animated: Bool
+    ) {
         let containerWidth = view.bounds.width
         if containerWidth >= KeyboardGeometry.minimumOneHandedWidth,
            containerWidth < KeyboardGeometry.minimumWideWidth,
@@ -459,10 +773,13 @@ final class KeyboardViewController: UIInputViewController {
             inWidth: containerWidth,
             foldedWidth: foldedWidth
         )
-        let showsFullWidthDockButtons = oneHanded.supportsAlignment && oneHanded.activeAlignment == .full
+        let showsFullWidthDockButtons = allowsFullWidthDockButtons
+            && oneHanded.supportsAlignment
+            && oneHanded.activeAlignment == .full
         // Keep dock buttons at least 44pt tall even in compact height so they meet HIG touch target minimums.
         let activeBarHeight = showsFullWidthDockButtons ? max(barHeight, 44) : barHeight
-        let desiredBarHeight = (showsCandidateBar || showsFullWidthDockButtons) ? activeBarHeight : 0
+        let desiredBarHeight = overrideBarHeight
+            ?? ((showsCandidateBar || showsFullWidthDockButtons) ? activeBarHeight : 0)
         let layoutChanged = oneHanded != lastOneHandedLayout
         let buttonsChanged = leftDockButton.isHidden == showsFullWidthDockButtons
         let barHeightChanged = barHeightConstraint?.constant != desiredBarHeight
@@ -503,7 +820,7 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func render() {
+    private func render(animatedOneHanded: Bool = false) {
         let fieldAutocapitalization: Autocapitalization = switch textDocumentProxy.autocapitalizationType {
         case .some(.none): .none
         case .words: .words
@@ -521,13 +838,91 @@ final class KeyboardViewController: UIInputViewController {
             session.traits = traits
         }
 
-        let state = session.state
         let mechanicalTheme = settings.mechanicalKeycaps
             ? MechanicalKeyboardTheme.theme(for: settings.keySound)
             : nil
         keyboardView.isCompactHeight = isCompactHeight
         keyboardView.mechanicalTheme = mechanicalTheme
         updateMechanicalChassisAppearance(theme: mechanicalTheme)
+
+        switch emojiPresentation {
+        case .picker(let originModeID):
+            let baseState = session.state
+            topBarContainer.isHidden = true
+            keyboardView.isHidden = true
+            emojiSearchBar.isHidden = true
+            ensureEmojiKeyboardMounted()
+            emojiKeyboardView.isCompactHeight = isCompactHeight
+            emojiKeyboardView.languageID = originModeID.language
+            emojiKeyboardView.isHidden = false
+            // Give the 3-tab emoji/stickers/text-emoji panel comfortable native height even in URL fields.
+            updateOneHandedLayout(
+                showsCandidateBar: true,
+                overrideBarHeight: max(barHeight, isCompactHeight ? 42 : 66),
+                allowsFullWidthDockButtons: false,
+                animated: animatedOneHanded
+            )
+            updateKeysHeight(for: baseState)
+            return
+
+        case .search(let originModeID):
+            guard let searchSession else {
+                emojiPresentation = .hidden
+                break
+            }
+            let searchState = searchSession.state
+            let showsCandidateStrip = !searchState.candidates.isEmpty
+            let emojis = currentEmojiSearchResults(
+                originModeID: originModeID,
+                activeModeID: searchSession.activeMode.id
+            )
+
+            emojiKeyboardView.isHidden = true
+            topBarContainer.isHidden = false
+            keyboardView.isHidden = false
+            candidateBar.isHidden = true
+            suggestionBar.isHidden = true
+            emojiSearchBar.isHidden = false
+            emojiSearchBar.isCompactHeight = isCompactHeight
+            emojiSearchBar.model = EmojiSearchBarView.Model(
+                languageID: originModeID.language,
+                query: searchQuery,
+                markedText: searchMarkedText,
+                emojis: emojis,
+                candidates: searchState.candidates,
+                showsCandidateStrip: showsCandidateStrip
+            )
+
+            keyboardView.isCompactHeight = isCompactHeight
+            keyboardView.layout = searchState.layout
+            keyboardView.alternatives = searchState.alternatives
+            keyboardView.hitTestCharacterWeights = [:]
+
+            let searchBarHeight = emojiSearchBar.preferredHeight(
+                forCompactHeight: isCompactHeight,
+                showsCandidateStrip: showsCandidateStrip
+            )
+            updateOneHandedLayout(
+                showsCandidateBar: true,
+                overrideBarHeight: searchBarHeight,
+                allowsFullWidthDockButtons: false,
+                animated: animatedOneHanded
+            )
+            updateKeysHeight(for: searchState)
+            return
+
+        case .hidden:
+            break
+        }
+
+        if emojiKeyboardView.superview != nil {
+            emojiKeyboardView.isHidden = true
+        }
+        emojiSearchBar.isHidden = true
+        topBarContainer.isHidden = false
+        keyboardView.isHidden = false
+
+        let state = session.state
         keyboardView.layout = state.layout
         keyboardView.alternatives = state.alternatives
         keyboardView.hitTestCharacterWeights = state.characterWeights
@@ -571,7 +966,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         suggestionBar.isHidden = !candidateBar.isHidden || !showsTopBar || session.activeMode.language.id != Self.englishID
 
-        updateOneHandedLayout(showsCandidateBar: showsTopBar, animated: false)
+        updateOneHandedLayout(showsCandidateBar: showsTopBar, animated: animatedOneHanded)
         updateKeysHeight(for: state)
         updateMechanicalChassisFrame()
     }
@@ -588,6 +983,9 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             mechanicalChassisView.isHidden = true
             topBarContainer.overrideUserInterfaceStyle = .unspecified
+            if emojiKeyboardView.superview != nil {
+                emojiKeyboardView.overrideUserInterfaceStyle = .unspecified
+            }
         }
     }
 }

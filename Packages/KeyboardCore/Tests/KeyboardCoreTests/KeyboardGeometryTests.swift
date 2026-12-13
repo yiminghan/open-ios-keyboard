@@ -79,10 +79,17 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
 }
 
 @Test func spaceFillsTheBottomRow() throws {
-    let withoutGlobe = try #require(frames(.letters).first { $0.key.action == .space })
-    let withGlobe = try #require(frames(.letters, showsGlobe: true).first { $0.key.action == .space })
-    #expect(withoutGlobe.touchFrame.width == 200)
-    #expect(withGlobe.touchFrame == withoutGlobe.touchFrame)
+    let withoutGlobe = frames(.letters)
+    let withoutGlobeSpace = try #require(withoutGlobe.first { $0.key.action == .space })
+    let withoutGlobeEmoji = try #require(withoutGlobe.first { $0.key.action == .emoji })
+    #expect(withoutGlobeSpace.touchFrame.width == 200)
+    #expect(withoutGlobeEmoji.touchFrame.width == 50)
+    #expect(withoutGlobe.suffix(4).map(\.key.action) == [.page(.numbers), .emoji, .space, .return])
+
+    let withGlobe = frames(.letters, showsGlobe: true)
+    let withGlobeSpace = try #require(withGlobe.first { $0.key.action == .space })
+    #expect(withGlobeSpace.touchFrame.width == 168)
+    #expect(withGlobe.suffix(5).map(\.key.action) == [.page(.numbers), .globe, .emoji, .space, .return])
 }
 
 @Test func oneGlobeKeySwitchesInputModesAndKeyboards() throws {
@@ -90,14 +97,18 @@ func touchFramesTileTheKeyboard(page: KeyboardPage, showsGlobe: Bool) {
     method.traits.inputModeSwitchLabel = "中"
     var frames = KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing)
     let globe = try #require(frames.first { $0.key.action == .globe })
+    let emoji = try #require(frames.first { $0.key.action == .emoji })
     #expect(globe.key.label == .symbol("globe"))
-    #expect(globe.touchFrame == CGRect(x: 48, y: 158, width: 50, height: 50))
+    #expect(emoji.key.label == .symbol("face.smiling"))
+    #expect(globe.touchFrame == CGRect(x: 48, y: 158, width: 46, height: 50))
+    #expect(emoji.touchFrame == CGRect(x: 94, y: 158, width: 46, height: 50))
     #expect(isTiled(by: frames))
 
     method.traits.needsGlobeKey = true
     frames = KeyboardGeometry.frames(for: method.state.layout, in: size, keySpacing: spacing)
-    #expect(frames.suffix(4).map(\.key.action) == [.page(.numbers), .globe, .space, .return])
+    #expect(frames.suffix(5).map(\.key.action) == [.page(.numbers), .globe, .emoji, .space, .return])
     #expect(try #require(frames.first { $0.key.action == .globe }).touchFrame == globe.touchFrame)
+    #expect(try #require(frames.first { $0.key.action == .emoji }).touchFrame == emoji.touchFrame)
     #expect(isTiled(by: frames))
 }
 

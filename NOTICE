@@ -26,3 +26,11 @@ Mechanical key sound recordings:
   adapted from Keyboard sounds from Mechvibes (https://mechvibes.com) by Hai
   Nguyen. Licensed under the Creative Commons Attribution 4.0 International
   License (CC BY 4.0).
+
+Emoji catalog and multilingual keyword annotations:
+
+- Derived from Unicode Emoji 18.0 (emoji-test.txt, runtime-filtered against the
+  system Apple Color Emoji font) and Unicode CLDR annotations (en, zh).
+  Copyright (c) Unicode, Inc. Licensed under the Unicode License v3
+  (https://www.unicode.org/license.txt). Built by
+  Tools/emoji/build_emoji_data.py.

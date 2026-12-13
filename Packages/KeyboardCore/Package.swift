@@ -13,6 +13,7 @@ let package = Package(
             resources: [
                 .copy("Resources/pinyin.dict"),
                 .copy("Resources/KeySounds"),
+                .copy("Resources/Emoji"),
                 .process("Resources/en.txt"),
                 .process("Resources/en-LICENSE.md"),
             ]
