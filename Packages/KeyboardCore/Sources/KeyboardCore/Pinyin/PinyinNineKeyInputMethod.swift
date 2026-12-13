@@ -215,7 +215,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
             page = newPage
             return edits
 
-        case .shift, .globe, .custom:
+        case .shift, .globe, .emoji, .custom:
             return []
         }
     }
@@ -229,7 +229,7 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
         case .page(let newPage):
             page = newPage
             return []
-        case .shift, .globe, .custom:
+        case .shift, .globe, .emoji, .custom:
             return []
         }
     }
@@ -492,7 +492,17 @@ public struct PinyinNineKeyInputMethod: InputMethod, Sendable {
                     accessibilityLabel: isComposing ? "确认首选候选词" : "空格",
                     style: .character
                 ),
-                column: 2, row: 3, width: 2
+                column: 2, row: 3
+            ),
+            KeyPlacement(
+                Key(
+                    action: .emoji,
+                    label: .symbol("face.smiling"),
+                    labelSize: .medium,
+                    accessibilityLabel: "表情",
+                    style: .character
+                ),
+                column: 3, row: 3
             ),
         ]
         keys += rightColumnKeys

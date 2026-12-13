@@ -595,4 +595,16 @@ extension UIColor {
             ? UIColor(white: 1, alpha: 0.62)
             : UIColor(white: 0, alpha: 0.68)
     }
+
+    static let emojiSearchBarFill = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.14)
+            : UIColor(white: 0, alpha: 0.07)
+    }
+
+    static let emojiSelectionPill = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.18)
+            : UIColor(white: 0, alpha: 0.11)
+    }
 }

@@ -98,7 +98,7 @@ public enum KeySoundKeyClass: String, Hashable, Sendable, CaseIterable {
         case .space: self = .space
         case .return: self = .enter
         case .backspace: self = .backspace
-        case .shift, .page, .globe, .custom: self = .modifier
+        case .shift, .page, .globe, .emoji, .custom: self = .modifier
         }
     }
 

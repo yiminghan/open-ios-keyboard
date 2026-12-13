@@ -20,6 +20,8 @@ public enum KeyAction: Hashable, Sendable {
     case page(KeyboardPage)
     /// Intercepted by the session to cycle enabled input modes. With a single mode the host changes keyboards.
     case globe
+    /// Opens or dismisses the emoji keyboard.
+    case emoji
     case custom(String)
 }
 
@@ -92,6 +94,9 @@ public struct Key: Hashable, Sendable {
             label = .text(page.rawValue)
         case .globe:
             label = .symbol("globe")
+        case .emoji:
+            label = .symbol("face.smiling")
+            accessibilityLabel = "Emoji"
         case .custom(let actionIdentifier):
             label = .text(actionIdentifier)
         }

@@ -469,6 +469,8 @@ final class KeyboardView: UIView {
             return page.rawValue
         case .globe:
             return "Next keyboard"
+        case .emoji:
+            return "Emoji"
         case .custom(let id):
             if case .text(let label) = key.label, !label.isEmpty { return label }
             return id
