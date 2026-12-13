@@ -28,7 +28,7 @@ Run the helper script from the repository root:
 
 1. Resolves a `connected` physical iOS device via `xcrun devicectl list devices`.
 2. Builds `OpenKeyboard.xcodeproj` (`OpenKeyboard` scheme) for that device UDID with `-allowProvisioningUpdates`.
-3. Checks that `OpenKeyboard.app/PlugIns/Keyboard.appex/KeyboardCore_KeyboardCore.bundle/pinyin.dict` exists and matches the freshly built `KeyboardCore_KeyboardCore.bundle/pinyin.dict`. If Xcode's incremental build left a stale resource bundle inside `Keyboard.appex`, it automatically re-runs with `clean build` once.
+3. Checks that `OpenKeyboard.app/PlugIns/Keyboard.appex/KeyboardCore_KeyboardCore.bundle` includes up-to-date `pinyin.dict`, `en.txt`, `Emoji/*.json`, and `KeySounds` matching the freshly built `KeyboardCore_KeyboardCore.bundle`. If Xcode's incremental build left missing or stale resources inside `Keyboard.appex`, it automatically re-runs with `clean build` once.
 4. Installs `OpenKeyboard.app` onto the device with `xcrun devicectl device install app`.
 
 ## Troubleshooting

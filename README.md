@@ -9,11 +9,12 @@ pinyin on a 9-key pad (九宫格).
 
 | Path | What it is |
 | --- | --- |
-| `App/` | The host app. It carries the extension, explains how to turn the keyboard on, and has a field to try it in. |
-| `Keyboard/` | The keyboard extension: drawing keys, the suggestion bar and the candidate bar, and tracking touches. |
-| `Packages/KeyboardCore/` | Languages, input methods, word suggestions and corrections, key layouts and key geometry. Plain Swift with no UIKit, so its tests run on a Mac. |
+| `App/` | The host app. It carries the extension, walks through setup, configures typing/look/sound settings and Sticker Studio, and has a field to try the keyboard in. |
+| `Keyboard/` | The keyboard extension: drawing keys, the suggestion and candidate bars, emoji/text-emoji/sticker pickers, one-handed controls, and tracking touches. |
+| `Packages/KeyboardCore/` | Languages, input methods, word suggestions and corrections, emoji/text-emoji/sticker catalogs, key layouts and key geometry. Plain Swift with no UIKit, so its tests run on a Mac. |
 | `Tools/make_word_list.py` | The script that builds the English word list. |
 | `Tools/pinyin/` | The script that builds the pinyin dictionary, and the word list it is built from. |
+| `Tools/emoji/` | The script that builds the Unicode emoji catalog and English / Simplified Chinese search keywords. |
 
 ## Languages and input methods
 
@@ -48,12 +49,11 @@ The bar above the keys shows the suggestion bar, or a composing method's
 candidates while it has some. It takes no room for an input method with nothing
 to show in it.
 
-When more than one input mode is enabled, the bottom row gains a key that
-switches to the next one, labeled with the mode it leads to. The enabled modes
-and the last one used are saved in the extension's own `UserDefaults`, as are
-the words the user adds. The settings in the host app are shared with the
-extension through an App Group (`KeyboardSettings`), which needs Allow Full
-Access.
+The globe key switches to the next enabled input mode on tap, and opens a menu
+of modes and "Next Keyboard" on hold. The enabled modes and the last one used
+are saved in the extension's own `UserDefaults`, as are the words the user adds.
+The settings in the host app are shared with the extension through an App Group
+(`KeyboardSettings`), which needs Allow Full Access.
 
 ## What works
 
@@ -98,8 +98,13 @@ Access.
   - The 1 key separates syllables (xi'an) while composing, and otherwise
     offers punctuation. Chinese punctuation is also on the left column and on
     the 符 page; 123 opens a number pad.
-- Portrait and landscape
-- Look & Sound: preview switch sounds, set volume, or turn on mechanical keycaps.
+- Emoji keyboard: official Unicode emoji browser with English and Simplified
+  Chinese search, text emojis (kaomoji), and custom stickers managed in the host
+  app's Sticker Studio
+- Portrait, landscape, and wide-screen one-handed positioning (left or right
+  docking)
+- Liquid Glass styling and Look & Sound: preview switch sounds, set volume, or
+  turn on mechanical keycaps
 
 Not built yet: key popups, long-press alternates (accents), next-word
 prediction, haptics, and an iPad-specific layout. For
@@ -367,6 +372,18 @@ The word list comes from the Android Open Source Project's PinyinIME and is
 licensed under the Apache License, Version 2.0; see `NOTICE` and
 `Tools/pinyin/sources/aosp-pinyinime/NOTICE`. If you distribute the keyboard,
 include the attribution in `NOTICE`.
+
+## Emoji data
+
+The emoji keyboard reads `catalog.json`, `keywords-en.json` and
+`keywords-zh-Hans.json` from
+`Packages/KeyboardCore/Sources/KeyboardCore/Resources/Emoji/`. They are built
+from Unicode Emoji and CLDR annotations (Unicode License v3; see `NOTICE`) and
+checked in. To rebuild them:
+
+```sh
+python3 Tools/emoji/build_emoji_data.py
+```
 
 ## Adding a language
 
