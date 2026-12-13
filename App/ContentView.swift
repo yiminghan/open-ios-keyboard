@@ -123,6 +123,9 @@ struct ContentView: View {
                     } label: {
                         Label("Wide-Screen Layout", systemImage: "rectangle.split.3x1")
                     }
+                }
+
+                Section("Languages") {
                     NavigationLink {
                         EnglishWordListView()
                     } label: {
