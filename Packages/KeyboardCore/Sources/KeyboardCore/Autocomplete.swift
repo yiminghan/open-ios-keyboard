@@ -81,6 +81,8 @@ public struct Autocomplete: Sendable {
 
     private var userKeys: [String]
     private var userContractionsWithoutApostrophe: [Entry]
+    private var userWordsByKey: [String: String]
+    private var userContractionsByKey: [String: String]
 
     /// - Parameter words: Most common first, with the capitals each is written with ("I", "Monday").
     public init(words: [String], userWords: [String] = [], autoCapitalizesWords: Bool = true) {
@@ -94,6 +96,8 @@ public struct Autocomplete: Sendable {
         self.autoCapitalizesWords = autoCapitalizesWords
         userKeys = []
         userContractionsWithoutApostrophe = []
+        userWordsByKey = [:]
+        userContractionsByKey = [:]
         updateUserIndexes()
     }
 
@@ -185,9 +189,11 @@ public struct Autocomplete: Sendable {
 
     /// Known words only get their listed capitals ("i" -> "I") or usual apostrophe ("cant" -> "can't");
     /// others are replaced if likely mistyped, unless they look like a name or an unfinished word.
-    public func autocorrection(for contextBefore: String) -> String? {
+    /// Pass `isWordComplete: true` when the user commits a word (Space, Return, punctuation) to allow
+    /// unknown words to autocorrect without being suppressed by longer dictionary prefixes.
+    public func autocorrection(for contextBefore: String, isWordComplete: Bool = false) -> String? {
         let typed = Self.partialWord(in: contextBefore)
-        let corrections = corrections(for: typed, in: contextBefore)
+        let corrections = corrections(for: typed, in: contextBefore, isWordComplete: isWordComplete)
         return Self.resolvedAutocorrection(
             from: corrections,
             for: typed,
@@ -281,6 +287,10 @@ public struct Autocomplete: Sendable {
         userContractionsWithoutApostrophe = zip(userKeys, userWords).compactMap { key, word in
             Self.contractionWithoutApostrophe(key: key, word: word, rank: Self.userWordRank)
         }
+        userWordsByKey = Dictionary(zip(userKeys, userWords)) { first, _ in first }
+        userContractionsByKey = Dictionary(
+            userContractionsWithoutApostrophe.map { ($0.key, $0.word) }
+        ) { _, newer in newer }
     }
 
     private static func contractionWithoutApostrophe(key: String, word: String, rank: Int) -> Entry? {
@@ -294,11 +304,11 @@ public struct Autocomplete: Sendable {
     }
 
     private func userWord(matching key: String) -> String? {
-        userKeys.firstIndex(of: key).map { userWords[$0] }
+        userWordsByKey[key]
     }
 
     private func userContraction(matching key: String) -> String? {
-        userContractionsWithoutApostrophe.last { $0.key == key }?.word
+        userContractionsByKey[key]
     }
 
     private static func firstApostropheUTF8Offset(in key: String) -> Int? {
@@ -377,6 +387,9 @@ public struct Autocomplete: Sendable {
 
     private static let plainVowels: Set<UInt8> = [
         UInt8(ascii: "a"), UInt8(ascii: "e"), UInt8(ascii: "i"), UInt8(ascii: "o"), UInt8(ascii: "u"),
+    ]
+    private static let bottomRowSpaceNeighbors: Set<UInt8> = [
+        UInt8(ascii: "c"), UInt8(ascii: "v"), UInt8(ascii: "b"), UInt8(ascii: "n"), UInt8(ascii: "m"),
     ]
 
     private static let apostrophes: Set<Character> = ["'", "’"]
@@ -459,6 +472,9 @@ extension Autocomplete {
         /// Small, so a contraction ranks just behind an otherwise equally likely plain word.
         static let missingApostrophe = 0.05
         static let unfinishedWordPenalty = 0.1
+        static let missedSpace = 0.55
+        static let spaceSlip = 0.85
+        static let strongSingleWordMaxScore = 2.20
         static let rarityPerTenfold = 0.44
 
         static func rarity(ofRank rank: Int) -> Double {
@@ -479,14 +495,38 @@ extension Autocomplete {
     private static let minLengthForTwoMistakes = 4
     private static let maxLengthForTwoMistakes = 16
     private static let autoReplaceMaxRank = 12_000
-    /// Listed 2-letter entries rarer than this (e.g. "mu", "ti", "om") can still yield to a direct-neighbor
-    /// ultra-common 2-letter word ("my", "to", "on") when typed lowercase.
+    /// Listed 2-letter entries rarer than this (e.g. "mu", "ti", "om", "kt", "kn") yield to an adjacent-key
+    /// ultra-common 2-letter word ("my", "to", "on", "it", "in") when typed lowercase.
     private static let rareTwoLetterOverrideMinRank = 7_500
+    /// Capitalized 2-letter symbols between 5,000 and 7,500 (e.g. "Os", "Tl") also yield when overwhelmingly
+    /// dominated by an adjacent-key top-45 word ("is", "to").
+    private static let rareCapitalizedTwoLetterOverrideMinRank = 5_000
+    private static let rareTwoLetterDominanceRatio = 500
     private static let twoLetterMaxTargetRank = 45
-    private static let twoLetterMaxScore = 1.46
-    private static let directNeighborKeyMaxDistance = 1.05
+    private static let twoLetterMaxScore = 1.60
+    /// Ultra-rare listed 3–4 letter entries (e.g. "ans", "fir", "nit", "mot", "tine") yield to a top-100
+    /// adjacent-key word ("and", "for", "not", "time") when overwhelmingly dominated.
+    private static let rareShortWordOverrideMinRank = 14_000
+    private static let rareShortWordMaxTargetRank = 100
+    private static let rareShortWordDominanceRatio = 600
+    private static let rareThreeLetterMaxScore = 1.60
+    private static let rareFourLetterMaxScore = 1.70
+    /// Word-splitting thresholds for missed spaces ("itwas" -> "it was") and bottom-row slips ("itbis" -> "it is").
+    private static let minLengthForWordSplit = 4
+    private static let minLengthForSpaceSlipSplit = 5
+    private static let directSplitMaxTwoLetterRank = 60
+    private static let directSplitMaxWordRank = 1_000
+    private static let directSplitMaxScore = 2.00
+    private static let directSplitLongHalvesMaxScore = 2.30
+    private static let spaceSlipMaxTwoLetterRank = 50
+    private static let spaceSlipMaxWordRank = 400
+    private static let spaceSlipMaxScore = 2.10
 
-    private func corrections(for typed: Substring, in contextBefore: String) -> Corrections {
+    private func corrections(
+        for typed: Substring,
+        in contextBefore: String,
+        isWordComplete: Bool = false
+    ) -> Corrections {
         guard !typed.isEmpty, Self.isStandaloneWord(typed, in: contextBefore) else { return .none }
         let key = Self.key(for: typed)
         guard userWord(matching: key) == nil else { return .none }
@@ -497,6 +537,24 @@ extension Autocomplete {
 
         let listed = entries.entries(for: key)
         if let plain = listed.min(by: { $0.rank < $1.rank }) {
+            // "cant" -> "can't", but not "well" or "its".
+            if let contraction = contractionsWithoutApostrophe.mostCommon(for: key),
+               plain.rank >= Self.contractionDominanceRatio * max(contraction.rank, 1) {
+                return Corrections(words: [contraction.word], replaceTyped: true)
+            }
+            if key.count == 2,
+               let twoLetter = twoLetterCorrection(
+                   for: key,
+                   typed: typed,
+                   in: contextBefore,
+                   overriding: plain
+               ) {
+                return twoLetter
+            }
+            if (key.count == 3 || key.count == 4), plain.rank >= Self.rareShortWordOverrideMinRank,
+               let rareOverride = rareShortWordOverride(for: key, plain: plain, typed: typed, in: contextBefore) {
+                return rareOverride
+            }
             // Give typed "i" its listed capitals, except for all-caps listings ("OK" is often typed
             // lowercase), words too rare for their length ("Np"), and likely prefixes ("Th").
             if autoCapitalizesWords {
@@ -509,19 +567,11 @@ extension Autocomplete {
                     return Corrections(words: [plain.word], replaceTyped: true)
                 }
             }
-            // "cant" -> "can't", but not "well" or "its".
-            if let contraction = contractionsWithoutApostrophe.mostCommon(for: key),
-               plain.rank >= Self.contractionDominanceRatio * max(contraction.rank, 1) {
-                return Corrections(words: [contraction.word], replaceTyped: true)
-            }
-            if key.count == 2, plain.rank >= Self.rareTwoLetterOverrideMinRank,
-               let twoLetter = twoLetterCorrection(for: key, typed: typed, in: contextBefore) {
-                return twoLetter
-            }
             return .none
         }
         let typedHasCapital = typed.contains(where: \.isUppercase)
         if let contraction = contractionsWithoutApostrophe.mostCommon(for: key),
+           Cost.missingApostrophe + Cost.rarity(ofRank: contraction.rank) <= Cost.maxScore(forLength: key.count),
            typedHasCapital || !Self.isMultiLetterAllCaps(contraction.word.prefix { !Self.apostrophes.contains($0) }) {
             return Corrections(words: [contraction.word], replaceTyped: true)
         }
@@ -529,19 +579,34 @@ extension Autocomplete {
             return twoLetter
         }
 
-        let unfinishedWordScore = unfinishedWordScore(for: key)
-        let nearby = nearbyWords(to: key, allowingTwoMistakes: unfinishedWordScore == .infinity)
+        let rawUnfinishedWordScore = unfinishedWordScore(for: key)
+        let prefixSuppressionScore = isWordComplete ? .infinity : rawUnfinishedWordScore
+        let nearby = nearbyWords(to: key, allowingTwoMistakes: prefixSuppressionScore == .infinity)
+        let hasDeliberateCapital = Self.hasDeliberateCapital(typed, in: contextBefore)
+
+        func canAutoReplace(_ candidate: Correction) -> Bool {
+            // Never silently turn lowercase into a different proper noun/acronym ("jayden" -> "Hayden"), bar "I'…".
+            let introducesCapital = !typedHasCapital && !candidate.isUserWord
+                && candidate.word.contains(where: \.isUppercase)
+                && !candidate.word.hasPrefix("I'")
+                && !candidate.word.hasPrefix("I’")
+            let isCommonEnough = candidate.isUserWord || candidate.rank < Self.autoReplaceMaxRank
+            return isCommonEnough && !introducesCapital
+        }
+
+        let hasStrongSingleWord = nearby.first.map {
+            canAutoReplace($0) && $0.score <= Cost.strongSingleWordMaxScore
+        } ?? false
+
+        if !hasStrongSingleWord, let split = splitCorrection(for: key), split.score < rawUnfinishedWordScore {
+            let words = [split.word] + nearby.map(\.word)
+            return Corrections(words: words, replaceTyped: !hasDeliberateCapital)
+        }
+
         guard let likeliest = nearby.first else { return .none }
-        // Never silently turn lowercase into a different proper noun/acronym ("jayden" -> "Hayden"), bar "I'…".
-        let introducesCapital = !typedHasCapital && !likeliest.isUserWord
-            && likeliest.word.contains(where: \.isUppercase)
-            && !likeliest.word.hasPrefix("I'")
-            && !likeliest.word.hasPrefix("I’")
-        let isCommonEnough = likeliest.isUserWord || likeliest.rank < Self.autoReplaceMaxRank
-        let replaceTyped = likeliest.score < unfinishedWordScore
-            && isCommonEnough
-            && !Self.hasDeliberateCapital(typed, in: contextBefore)
-            && !introducesCapital
+        let replaceTyped = likeliest.score < prefixSuppressionScore
+            && canAutoReplace(likeliest)
+            && !hasDeliberateCapital
         return Corrections(words: nearby.map(\.word), replaceTyped: replaceTyped)
     }
 
@@ -562,10 +627,6 @@ extension Autocomplete {
         else { return [] }
 
         let maxScore = Cost.maxScore(forLength: typed.count)
-        let userWordsByKey = Dictionary(zip(userKeys, userWords)) { first, _ in first }
-        let userContractionsByKey = Dictionary(
-            userContractionsWithoutApostrophe.map { ($0.key, $0.word) }
-        ) { _, newer in newer }
         var candidates: [String: (score: Double, rank: Int, isUserWord: Bool)] = [:]
         func consider(_ candidate: [UInt8], cost: Double) {
             func record(_ word: String, rank: Int, isUserWord: Bool, extraCost: Double = 0) {
@@ -603,9 +664,17 @@ extension Autocomplete {
             .sorted { ($0.score, $0.word) < ($1.score, $1.word) }
     }
 
-    /// Direct-neighbor single-key slips on the commonest 2-letter words ("mu" -> "my", "ti" -> "to").
-    private func twoLetterCorrection(for key: String, typed: Substring, in contextBefore: String) -> Corrections? {
+    /// Adjacent-key single-letter slips on the commonest 2-letter words ("jt" -> "it", "mu" -> "my", "tk" -> "to").
+    private func twoLetterCorrection(
+        for key: String,
+        typed: Substring,
+        in contextBefore: String,
+        overriding listedEntry: Entry? = nil
+    ) -> Corrections? {
         guard !Self.isMultiLetterAllCaps(typed), !Self.hasDeliberateCapital(typed, in: contextBefore) else {
+            return nil
+        }
+        if let listedEntry, listedEntry.rank < Self.rareCapitalizedTwoLetterOverrideMinRank {
             return nil
         }
         let bytes = Array(key.utf8)
@@ -615,8 +684,7 @@ extension Autocomplete {
         var candidate = bytes
         for index in 0..<2 {
             let original = bytes[index]
-            for neighbor in Self.neighbors(of: original)
-                where Self.keyDistance(from: original, to: neighbor) <= Self.directNeighborKeyMaxDistance {
+            for neighbor in Self.neighbors(of: original) {
                 candidate[index] = neighbor
                 let candidateKey = String(decoding: candidate, as: UTF8.self)
                 guard let entry = entries.mostCommon(for: candidateKey),
@@ -633,7 +701,140 @@ extension Autocomplete {
             candidate[index] = original
         }
         guard let best else { return nil }
+        if let listedEntry {
+            let canOverride = listedEntry.rank >= Self.rareTwoLetterOverrideMinRank
+                || (listedEntry.word.contains(where: \.isUppercase)
+                    && listedEntry.rank >= Self.rareTwoLetterDominanceRatio * max(best.rank, 1))
+            guard canOverride else { return nil }
+        }
         return Corrections(words: [best.word], replaceTyped: true)
+    }
+
+    /// Ultra-rare listed 3–4 letter entries ("ans", "fir", "nit", "mot", "tine") yielding to a top-100
+    /// adjacent-key word ("and", "for", "not", "time").
+    private func rareShortWordOverride(
+        for key: String,
+        plain: Entry,
+        typed: Substring,
+        in contextBefore: String
+    ) -> Corrections? {
+        guard !Self.isMultiLetterAllCaps(typed), !Self.hasDeliberateCapital(typed, in: contextBefore) else {
+            return nil
+        }
+        let bytes = Array(key.utf8)
+        guard bytes.count == 3 || bytes.count == 4,
+              bytes.allSatisfy({ Self.plainLetters.contains($0) })
+        else { return nil }
+
+        let maxScore = bytes.count == 3 ? Self.rareThreeLetterMaxScore : Self.rareFourLetterMaxScore
+        var best: Correction?
+        var candidate = bytes
+        for index in bytes.indices {
+            let original = bytes[index]
+            for neighbor in Self.neighbors(of: original) {
+                candidate[index] = neighbor
+                let candidateKey = String(decoding: candidate, as: UTF8.self)
+                guard let entry = entries.mostCommon(for: candidateKey),
+                      entry.rank < Self.rareShortWordMaxTargetRank,
+                      !entry.word.contains(where: \.isUppercase),
+                      plain.rank >= Self.rareShortWordDominanceRatio * max(entry.rank, 1)
+                else { continue }
+                let score = Self.wrongLetterCost(original, insteadOf: neighbor)
+                    + Self.firstLetterPenalty(at: index)
+                    + Cost.rarity(ofRank: entry.rank)
+                guard score <= maxScore else { continue }
+                if best == nil || (score, entry.word) < (best!.score, best!.word) {
+                    best = Correction(word: entry.word, score: score, rank: entry.rank, isUserWord: false)
+                }
+            }
+            candidate[index] = original
+        }
+        guard let best else { return nil }
+        return Corrections(words: [best.word], replaceTyped: true)
+    }
+
+    /// Splits a run-together unknown word ("itwas" -> "it was") or replaces an interior bottom-row slip
+    /// ("itbis" -> "it is") into two high-frequency words.
+    private func splitCorrection(for key: String) -> Correction? {
+        let bytes = Array(key.utf8)
+        guard bytes.count >= Self.minLengthForWordSplit,
+              bytes.allSatisfy({ Self.plainLetters.contains($0) })
+        else { return nil }
+
+        func commonHalf(_ slice: ArraySlice<UInt8>, maxTwoLetterRank: Int, maxWordRank: Int) -> Entry? {
+            guard slice.count >= 2 else { return nil }
+            let halfKey = String(decoding: slice, as: UTF8.self)
+            guard let entry = entries.mostCommon(for: halfKey),
+                  !entry.word.contains(where: \.isUppercase)
+            else { return nil }
+            let rankLimit = slice.count == 2 ? maxTwoLetterRank : maxWordRank
+            return entry.rank < rankLimit ? entry : nil
+        }
+
+        // Prefer a direct split (keeping all typed characters) over dropping a bottom-row key.
+        var bestDirect: Correction?
+        for splitIndex in 2...(bytes.count - 2) {
+            let leftSlice = bytes[..<splitIndex]
+            let rightSlice = bytes[splitIndex...]
+            guard let left = commonHalf(
+                    leftSlice,
+                    maxTwoLetterRank: Self.directSplitMaxTwoLetterRank,
+                    maxWordRank: Self.directSplitMaxWordRank
+                  ),
+                  let right = commonHalf(
+                    rightSlice,
+                    maxTwoLetterRank: Self.directSplitMaxTwoLetterRank,
+                    maxWordRank: Self.directSplitMaxWordRank
+                  )
+            else { continue }
+            let score = Cost.missedSpace + Cost.rarity(ofRank: left.rank) + Cost.rarity(ofRank: right.rank)
+            let maxScore = leftSlice.count >= 3 && rightSlice.count >= 3
+                ? Self.directSplitLongHalvesMaxScore
+                : Self.directSplitMaxScore
+            guard score <= maxScore else { continue }
+            let combined = left.word + " " + right.word
+            if bestDirect == nil || (score, combined) < (bestDirect!.score, bestDirect!.word) {
+                bestDirect = Correction(
+                    word: combined,
+                    score: score,
+                    rank: max(left.rank, right.rank),
+                    isUserWord: false
+                )
+            }
+        }
+        if let bestDirect {
+            return bestDirect
+        }
+
+        guard bytes.count >= Self.minLengthForSpaceSlipSplit else { return nil }
+        var bestSlip: Correction?
+        for slipIndex in 2...(bytes.count - 3) where Self.bottomRowSpaceNeighbors.contains(bytes[slipIndex]) {
+            let leftSlice = bytes[..<slipIndex]
+            let rightSlice = bytes[(slipIndex + 1)...]
+            guard let left = commonHalf(
+                    leftSlice,
+                    maxTwoLetterRank: Self.spaceSlipMaxTwoLetterRank,
+                    maxWordRank: Self.spaceSlipMaxWordRank
+                  ),
+                  let right = commonHalf(
+                    rightSlice,
+                    maxTwoLetterRank: Self.spaceSlipMaxTwoLetterRank,
+                    maxWordRank: Self.spaceSlipMaxWordRank
+                  )
+            else { continue }
+            let score = Cost.spaceSlip + Cost.rarity(ofRank: left.rank) + Cost.rarity(ofRank: right.rank)
+            guard score <= Self.spaceSlipMaxScore else { continue }
+            let combined = left.word + " " + right.word
+            if bestSlip == nil || (score, combined) < (bestSlip!.score, bestSlip!.word) {
+                bestSlip = Correction(
+                    word: combined,
+                    score: score,
+                    rank: max(left.rank, right.rank),
+                    isUserWord: false
+                )
+            }
+        }
+        return bestSlip
     }
 
     private typealias MistakeBody = (_ candidate: [UInt8], _ cost: Double) -> Void

@@ -91,7 +91,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
             let currentTypedWord = Autocomplete.partialWord(in: context.textBefore)
             let autocorrection = suggestions?.autocorrection.flatMap {
                 $0.typed == currentTypedWord ? $0.replacement : nil
-            }
+            } ?? commitAutocorrection(for: key, typedWord: currentTypedWord, contextBefore: context.textBefore)
             edits = press(key, contextBefore: context.textBefore, at: context.time, autocorrection: autocorrection)
         case .suggestion(let word):
             edits = accept(suggestion: word, contextBefore: context.textBefore)
@@ -127,6 +127,32 @@ public struct LatinInputMethod: InputMethod, Sendable {
             userWordAction: autocomplete.userWordAction(for: context)
         )
         characterWeights = autocomplete.nextCharacterWeights(for: context)
+    }
+
+    private func commitAutocorrection(
+        for key: KeyAction,
+        typedWord: Substring,
+        contextBefore: String
+    ) -> String? {
+        guard !typedWord.isEmpty,
+              isWordFinishingKey(key),
+              let autocomplete,
+              traits.allowsAutocorrection,
+              contextBefore == contextForSuggestions,
+              !isAutocorrectionSuppressed(for: contextBefore)
+        else { return nil }
+        return autocomplete.autocorrection(for: contextBefore, isWordComplete: true)
+    }
+
+    private func isWordFinishingKey(_ key: KeyAction) -> Bool {
+        switch key {
+        case .space, .return:
+            true
+        case .character(let character):
+            Self.punctuationTriggeringAutocorrection.contains(character)
+        default:
+            false
+        }
     }
 
     private func styledForCurrentState(_ key: Key) -> Key {

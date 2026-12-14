@@ -161,14 +161,33 @@ private let transposedLetters: [(String, String)] = [
 ]
 
 private let nearbyWrongLetters: [(String, String)] = [
-    ("thays", "that's"), ("thay", "that"), ("yhe", "the"), ("uou", "you"), ("dor", "for"),
-    ("qas", "was"), ("vut", "but"), ("abd", "and"), ("definately", "definitely"),
-    ("fuld", "fold"), ("fpld", "fold"), ("responsability", "responsibility"),
+    ("thays", "that's"), ("thay", "that"), ("yhe", "the"), ("ghe", "the"), ("uou", "you"),
+    ("sre", "are"), ("dor", "for"), ("gor", "for"), ("qas", "was"), ("vut", "but"), ("abd", "and"),
+    ("definately", "definitely"), ("fuld", "fold"), ("fpld", "fold"), ("responsability", "responsibility"),
 ]
 
 private let twoLetterAdjacentTypos: [(String, String)] = [
-    ("mu", "my"), ("bu", "by"), ("ti", "to"), ("tp", "to"), ("om", "on"),
-    ("ia", "is"), ("ir", "it"), ("iy", "it"), ("wr", "we"), ("mw", "me"), ("uo", "up"),
+    ("mu", "my"), ("bu", "by"), ("ti", "to"), ("tp", "to"), ("tk", "to"), ("tl", "to"), ("om", "on"),
+    ("ia", "is"), ("js", "is"), ("os", "is"), ("ir", "it"), ("iy", "it"), ("jt", "it"),
+    ("ut", "it"), ("kt", "it"), ("jn", "in"), ("kn", "in"), ("lf", "of"),
+    ("wr", "we"), ("mw", "me"), ("uo", "up"),
+]
+
+private let twoLetterSlangAndAbbreviations: [String] = [
+    "dm", "gg", "gn", "ui", "ux", "ts", "ik", "ok", "np", "th", "yo",
+    "ew", "aw", "mg", "mt", "ab", "bs", "af", "qt",
+]
+
+private let rareShortWordOverrides: [(String, String)] = [
+    ("ans", "and"), ("fir", "for"), ("nit", "not"), ("mot", "not"),
+    ("tine", "time"), ("thar", "that"), ("arr", "are"), ("bur", "but"),
+]
+
+private let wordSplitCorrections: [(String, String)] = [
+    ("itwas", "it was"), ("inthere", "in there"), ("andthe", "and the"),
+    ("inthe", "in the"), ("ofthe", "of the"), ("tothe", "to the"), ("thankyou", "thank you"),
+    ("itbis", "it is"), ("andbthe", "and the"), ("innthe", "in the"),
+    ("itvis", "it is"), ("itcis", "it is"), ("inmthe", "in the"),
 ]
 
 private let missingLetters: [(String, String)] = [
@@ -201,10 +220,129 @@ func correctsTwoLetterAdjacentTypos(typed: String, expected: String) {
     #expect(Autocomplete.english.autocorrection(for: "Hi. Mu") == "My")
     #expect(Autocomplete.english.autocorrection(for: "I saw Mu") == nil)
     #expect(Autocomplete.english.autocorrection(for: "MU") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "Jt") == "It")
+    #expect(Autocomplete.english.autocorrection(for: "I saw Jt") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "JT") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "OS") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "I use Os") == nil)
 
     var custom = Autocomplete.english
-    custom.userWords = ["mu"]
+    custom.userWords = ["mu", "jt", "os"]
     #expect(custom.autocorrection(for: "mu") == nil)
+    #expect(custom.autocorrection(for: "jt") == nil)
+    #expect(custom.autocorrection(for: "os") == nil)
+}
+
+@Test(arguments: twoLetterSlangAndAbbreviations)
+func leavesTwoLetterSlangAndAbbreviationsAsTyped(typed: String) {
+    #expect(Autocomplete.english.autocorrection(for: typed) == nil)
+    #expect(Autocomplete.english.autocorrection(for: "I said " + typed) == nil)
+    #expect(Autocomplete.english.autocorrection(for: typed, isWordComplete: true) == nil)
+}
+
+@Test func rareShortPossessivesDoNotHijackTyposOrPrefixes() {
+    #expect(Autocomplete.english.autocorrection(for: "js") == "is")
+    #expect(Autocomplete.english.autocorrection(for: "ts") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "gs") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "ds") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "als") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "als", isWordComplete: true) == nil)
+    #expect(Autocomplete.english.suggestions(for: "als").first == "also")
+    #expect(Autocomplete.english.autocorrection(for: "lis") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "lis", isWordComplete: true) == nil)
+    #expect(Autocomplete.english.suggestions(for: "lis").first == "list")
+    // Common short contractions still expand.
+    #expect(Autocomplete.english.autocorrection(for: "im") == "I'm")
+    #expect(Autocomplete.english.autocorrection(for: "ive") == "I've")
+    #expect(Autocomplete.english.autocorrection(for: "hes") == "he's")
+    #expect(Autocomplete.english.autocorrection(for: "whos") == "who's")
+    #expect(Autocomplete.english.autocorrection(for: "dont") == "don't")
+}
+
+@Test(arguments: rareShortWordOverrides)
+func overridesUltraRareShortDictionaryWords(typed: String, expected: String) {
+    #expect(Autocomplete.english.contains(typed))
+    #expect(Autocomplete.english.autocorrection(for: typed) == expected)
+    #expect(Autocomplete.english.autocorrection(for: "I said " + typed) == expected)
+}
+
+@Test func rareShortWordOverrideRespectsCapitalsUserWordsAndNormalWords() {
+    #expect(Autocomplete.english.autocorrection(for: "ANS") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "AMD") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "I saw Fir") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "I saw Tue") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "Ans") == "And")
+
+    for normalWord in ["hum", "sew", "hoe", "goof", "tome", "wags"] {
+        #expect(Autocomplete.english.autocorrection(for: normalWord) == nil)
+    }
+
+    var custom = Autocomplete.english
+    custom.userWords = ["ans", "tine"]
+    #expect(custom.autocorrection(for: "ans") == nil)
+    #expect(custom.autocorrection(for: "tine") == nil)
+}
+
+@Test func commitTimeAutocorrectionBypassesPrefixSuppressionForUnknownWords() {
+    let cases: [(String, String)] = [
+        ("thr", "the"),
+        ("gove", "give"),
+        ("eith", "with"),
+        ("hou", "you"),
+        ("tou", "you"),
+        ("becaus", "because"),
+    ]
+    for (typed, expected) in cases {
+        #expect(Autocomplete.english.autocorrection(for: typed) == nil)
+        #expect(Autocomplete.english.autocorrection(for: typed, isWordComplete: true) == expected)
+        #expect(Autocomplete.english.autocorrection(for: "I said " + typed, isWordComplete: true) == expected)
+    }
+
+    // Known words, deliberate mid-sentence capitals, and prefixes with no good single-word fix stay untouched.
+    #expect(Autocomplete.english.autocorrection(for: "mon", isWordComplete: true) == nil)
+    #expect(Autocomplete.english.autocorrection(for: "th", isWordComplete: true) == nil)
+    #expect(Autocomplete.english.autocorrection(for: "tomor", isWordComplete: true) == nil)
+    #expect(Autocomplete.english.autocorrection(for: "I met Gove", isWordComplete: true) == nil)
+    #expect(Autocomplete.english.autocorrection(for: "I saw Thr", isWordComplete: true) == nil)
+}
+
+@Test(arguments: wordSplitCorrections)
+func splitsMissedSpacesAndBottomRowSpaceSlips(typed: String, expected: String) {
+    #expect(Autocomplete.english.autocorrection(for: typed) == expected)
+    #expect(Autocomplete.english.autocorrection(for: "I said " + typed) == expected)
+}
+
+@Test func wordSplittingRespectsCaseUserWordsAndCompounds() {
+    #expect(Autocomplete.english.autocorrection(for: "Itwas") == "It was")
+    #expect(Autocomplete.english.autocorrection(for: "ITWAS") == "IT WAS")
+    #expect(Autocomplete.english.autocorrection(for: "I saw Itwas") == nil)
+
+    for compound in ["frontend", "venmo", "hedgehogs", "jayden", "prolly", "worktree", "subagent", "tomor"] {
+        #expect(Autocomplete.english.autocorrection(for: compound) == nil)
+        #expect(Autocomplete.english.autocorrection(for: compound, isWordComplete: true) == nil)
+    }
+
+    var custom = Autocomplete.english
+    custom.userWords = ["itwas", "itbis"]
+    #expect(custom.autocorrection(for: "itwas") == nil)
+    #expect(custom.autocorrection(for: "itbis") == nil)
+}
+
+@Test func preIndexedUserWordsStayInSyncAcrossMutations() {
+    var custom = Autocomplete(words: ["the", "hello"])
+    custom.userWords = ["Yiming", "y'all"]
+    #expect(custom.contains("yiming"))
+    #expect(custom.autocorrection(for: "yimng") == "Yiming")
+    #expect(custom.autocorrection(for: "yall") == "y'all")
+
+    custom.removeUserWord("yiming")
+    #expect(!custom.contains("Yiming"))
+    #expect(custom.autocorrection(for: "yimng") == nil)
+
+    custom.addUserWord("blorp")
+    #expect(custom.contains("blorp"))
+    #expect(custom.autocorrection(for: "blorp") == nil)
+    #expect(custom.autocorrection(for: "blrop") == "blorp")
 }
 
 private let listedWordsIncludingContractionHomographs = [
