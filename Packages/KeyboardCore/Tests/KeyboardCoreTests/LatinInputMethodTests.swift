@@ -732,3 +732,87 @@ private struct SuggestingTypist {
     #expect(typist.text == "fyold ")
     #expect(typist.method.autocomplete?.userWords == ["fyold"])
 }
+
+@Test func commitTimeAutocorrectionCorrectsPrefixSuppressedWordsOnCommit() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+
+    // Mid-word, "thr" stays calm in the suggestion bar (prefix of "through"), then commits as "the ".
+    typist.type("thr")
+    #expect(typist.method.state.wordSuggestions?.autocorrection == nil)
+    #expect(typist.method.state.wordSuggestions?.words.contains("through") == true)
+    typist.type(" ")
+    #expect(typist.text == "the ")
+
+    typist.type("gove")
+    #expect(typist.method.state.wordSuggestions?.autocorrection == nil)
+    typist.send(.key(.page(.numbers)))
+    typist.send(.key(.character(".")))
+    #expect(typist.text == "the give.")
+
+    typist.type(" eith")
+    #expect(typist.method.state.wordSuggestions?.autocorrection == nil)
+    typist.send(.key(.return))
+    #expect(typist.text == "the give. with\n")
+}
+
+@Test func commitTimeAutocorrectionPreservesUndoToSaveUserWordFlow() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("thr ")
+    #expect(typist.text == "the ")
+
+    typist.send(.key(.backspace))
+    #expect(typist.text == "thr")
+    #expect(typist.method.autocomplete?.userWords == ["thr"])
+    #expect(typist.method.state.wordSuggestions?.autocorrection == nil)
+
+    // Re-committing after undo keeps "thr" as typed and retains it in userWords.
+    typist.type(" ")
+    #expect(typist.text == "thr ")
+    #expect(typist.method.autocomplete?.userWords == ["thr"])
+    #expect(typist.method.state.wordSuggestions?.userWordAction == .remove("thr"))
+
+    // Subsequent occurrences are not autocorrected either.
+    typist.type("thr ")
+    #expect(typist.text == "thr thr ")
+
+    // Editing a reverted word rolls back the tentative user word.
+    var rollbackTypist = SuggestingTypist(autocomplete: Autocomplete.english)
+    rollbackTypist.type("gove ")
+    #expect(rollbackTypist.text == "give ")
+    rollbackTypist.send(.key(.backspace))
+    #expect(rollbackTypist.text == "gove")
+    #expect(rollbackTypist.method.autocomplete?.userWords == ["gove"])
+    rollbackTypist.type("r")
+    #expect(rollbackTypist.text == "gover")
+    #expect(rollbackTypist.method.autocomplete?.userWords == [])
+}
+
+@Test func commitTimeAutocorrectionSkipsWhenHostTextChangedUnannounced() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("th")
+    typist.replaceHostTextSilently(with: "thr")
+    typist.send(.key(.space))
+    #expect(typist.text == "thr ")
+}
+
+@Test func staggeredTwoLetterAndWordSplitWorkEndToEndWithUndo() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+    typist.type("jt ")
+    #expect(typist.text == "it ")
+    typist.send(.key(.backspace))
+    #expect(typist.text == "jt")
+    #expect(typist.method.autocomplete?.userWords == ["jt"])
+    typist.type(" ")
+    #expect(typist.text == "jt ")
+
+    typist.type("itwas ")
+    #expect(typist.text == "jt it was ")
+    typist.send(.key(.backspace))
+    #expect(typist.text == "jt itwas")
+    #expect(typist.method.autocomplete?.userWords == ["jt", "itwas"])
+    typist.type(" ")
+    #expect(typist.text == "jt itwas ")
+
+    typist.type("itbis ")
+    #expect(typist.text == "jt itwas it is ")
+}
