@@ -5,25 +5,24 @@ struct ContentView: View {
     private static let sharedDefaults = KeyboardSettings.sharedDefaults()
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+
     @AppStorage(KeyboardSettings.Key.autoCapitalize, store: sharedDefaults)
-    private var autoCapitalize = false
+    private var autoCapitalize = KeyboardSettings.defaultAutoCapitalize
     @AppStorage(KeyboardSettings.Key.skipAllAutoCapitalization, store: sharedDefaults)
     private var skipAllAutoCapitalization = false
-    @AppStorage(KeyboardSettings.Key.keyboardAlignment, store: sharedDefaults)
-    private var keyboardAlignmentRawValue = KeyboardAlignment.full.rawValue
     @AppStorage(KeyboardSettings.Key.keySound, store: sharedDefaults)
     private var keySoundRawValue = KeyboardSettings.defaultKeySound.rawValue
     @AppStorage(KeyboardSettings.Key.keySoundVolume, store: sharedDefaults)
     private var keySoundVolume = KeyboardSettings.defaultKeySoundVolume
     @AppStorage(KeyboardSettings.Key.mechanicalKeycaps, store: sharedDefaults)
     private var mechanicalKeycaps = KeyboardSettings.defaultMechanicalKeycaps
-    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(KeyboardSettings.Key.mechanicalThemeSound, store: sharedDefaults)
+    private var mechanicalThemeSoundRawValue = KeyboardSettings.defaultKeySound.rawValue
+
     @State private var keyboardEnabled = Self.isKeyboardEnabled
     @State private var text = ""
-    @State private var learnedChineseCount = 0
-    @State private var englishUserWordsCount = 0
-    @State private var preferencesObserver: DarwinNotificationObserver?
-    @State private var englishWordsObserver: DarwinNotificationObserver?
+    @FocusState private var isTesting: Bool
 
     private static var isKeyboardEnabled: Bool {
         guard let host = Bundle.main.bundleIdentifier else { return false }
@@ -33,24 +32,13 @@ struct ContentView: View {
         } == true
     }
 
-    private enum Capitalization {
-        case never, words, sentences
-    }
-
-    private var capitalization: Binding<Capitalization> {
+    private var autoCapitalizationBinding: Binding<Bool> {
         Binding(
-            get: { skipAllAutoCapitalization ? .never : (autoCapitalize ? .sentences : .words) },
-            set: { mode in
-                skipAllAutoCapitalization = mode == .never
-                autoCapitalize = mode == .sentences
+            get: { autoCapitalize && !skipAllAutoCapitalization },
+            set: { enabled in
+                autoCapitalize = enabled
+                skipAllAutoCapitalization = !enabled
             }
-        )
-    }
-
-    private var keyboardAlignmentBinding: Binding<KeyboardAlignment> {
-        Binding(
-            get: { KeyboardAlignment(rawValue: keyboardAlignmentRawValue) ?? .full },
-            set: { keyboardAlignmentRawValue = $0.rawValue }
         )
     }
 
@@ -65,42 +53,63 @@ struct ContentView: View {
         )
     }
 
+    private var mechanicalThemeSound: KeySound {
+        if let stored = KeySound(rawValue: mechanicalThemeSoundRawValue), stored != .off {
+            return stored
+        }
+        return keySound == .off ? KeyboardSettings.defaultKeySound : keySound
+    }
+
+    private var mechanicalThemeSoundBinding: Binding<KeySound> {
+        Binding(
+            get: { mechanicalThemeSound },
+            set: { newSound in
+                if newSound != .off {
+                    mechanicalThemeSoundRawValue = newSound.rawValue
+                }
+            }
+        )
+    }
+
+    private var styleAndSoundSummary: String {
+        switch (mechanicalKeycaps, keySound) {
+        case (true, .off):
+            return "Mechanical · Muted"
+        case (true, let sound):
+            return "Mechanical · \(sound.displayName)"
+        case (false, .off):
+            return "Off"
+        case (false, let sound):
+            return sound.displayName
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 if !keyboardEnabled {
-                    Section("Set up OpenKeyboard") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Label("Tap Keyboards in Settings.", systemImage: "1.circle")
-                            Label("Turn on OpenKeyboard.", systemImage: "2.circle")
-                            Label("Allow Full Access to sync settings and play sounds.", systemImage: "3.circle")
-                            Button {
-                                if let url = URL(string: UIApplication.openSettingsURLString) {
-                                    openURL(url)
-                                }
-                            } label: {
-                                Text("Open Settings").frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                        }
-                        .padding(.vertical, 6)
-                    }
+                    setupSection
+                } else {
+                    tryKeyboardSection
                 }
 
-                Section("Look & Sound") {
+                Section("Personalize") {
                     NavigationLink {
-                        KeySoundPickerView(selectedSound: keySoundBinding, volume: $keySoundVolume)
+                        KeySoundPickerView(
+                            selectedSound: keySoundBinding,
+                            mechanicalThemeSound: mechanicalThemeSoundBinding,
+                            mechanicalKeycaps: $mechanicalKeycaps,
+                            volume: $keySoundVolume
+                        )
                     } label: {
                         LabeledContent {
-                            Text(keySound.displayName)
+                            Text(styleAndSoundSummary)
+                                .lineLimit(1)
                         } label: {
-                            Label("Key Sounds", systemImage: "waveform")
+                            Label("Style & Sound", systemImage: "waveform")
                         }
                     }
-                    Toggle(isOn: $mechanicalKeycaps) {
-                        Label("Mechanical Keycaps", systemImage: "keyboard")
-                    }
+
                     NavigationLink {
                         StickerStudioView()
                     } label: {
@@ -109,114 +118,126 @@ struct ContentView: View {
                 }
 
                 Section("Typing") {
-                    Picker(selection: capitalization) {
-                        Text("Off").tag(Capitalization.never)
-                        Text("Words Only").tag(Capitalization.words)
-                        Text("Words & Sentences").tag(Capitalization.sentences)
-                    } label: {
-                        Label("Capitalization", systemImage: "textformat")
+                    Toggle(isOn: autoCapitalizationBinding) {
+                        Label("Auto-Capitalization", systemImage: "textformat")
                     }
-                    Picker(selection: keyboardAlignmentBinding) {
-                        Text("Full Width").tag(KeyboardAlignment.full)
-                        Text("Left").tag(KeyboardAlignment.left)
-                        Text("Right").tag(KeyboardAlignment.right)
-                    } label: {
-                        Label("Wide-Screen Layout", systemImage: "rectangle.split.3x1")
-                    }
-                }
 
-                Section("Languages") {
                     NavigationLink {
                         EnglishWordListView()
                     } label: {
-                        LabeledContent {
-                            if englishUserWordsCount > 0 {
-                                Text("\(englishUserWordsCount)")
-                                    .foregroundStyle(.secondary)
-                            }
-                        } label: {
-                            Label("English Word List", systemImage: "text.book.closed")
-                        }
+                        Label("Personal Dictionary", systemImage: "text.book.closed")
                     }
+
                     NavigationLink {
                         ChinesePreferencesView()
                     } label: {
-                        LabeledContent {
-                            if learnedChineseCount > 0 {
-                                Text("\(learnedChineseCount)")
-                                    .foregroundStyle(.secondary)
-                            }
-                        } label: {
-                            Label("9-Key Preferences", systemImage: "character.book.closed")
-                        }
-                    }
-                }
-
-                if keyboardEnabled {
-                    Section {
-                        TextField("Try your keyboard", text: $text, axis: .vertical)
-                            .lineLimit(2...5)
-                            .accessibilityHint("Hold the globe key to switch to OpenKeyboard.")
+                        Label("Chinese 9-Key Learning", systemImage: "character.book.closed")
                     }
                 }
 
                 Section {
-                    NavigationLink("Acknowledgements") {
-                        AcknowledgementsView()
+                    NavigationLink {
+                        HelpAboutView(keyboardEnabled: keyboardEnabled)
+                    } label: {
+                        Label("Help & About", systemImage: "questionmark.circle")
                     }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("OpenKeyboard")
             .onAppear {
-                refreshDictionaryCounts()
-                if preferencesObserver == nil {
-                    preferencesObserver = DarwinNotificationObserver(
-                        name: PinyinNineKeyPreferenceStore.didChangeNotificationName
-                    ) {
-                        refreshDictionaryCounts()
-                    }
-                }
-                if englishWordsObserver == nil {
-                    englishWordsObserver = DarwinNotificationObserver(
-                        name: EnglishUserWordsStore.didChangeNotificationName
-                    ) {
-                        refreshDictionaryCounts()
-                    }
-                }
-            }
-            .onDisappear {
-                preferencesObserver = nil
-                englishWordsObserver = nil
+                keyboardEnabled = Self.isKeyboardEnabled
             }
             .onChange(of: scenePhase) {
                 if scenePhase == .active {
                     keyboardEnabled = Self.isKeyboardEnabled
-                    refreshDictionaryCounts()
                 }
             }
             .onChange(of: autoCapitalize) { notifySettingsChanged() }
             .onChange(of: skipAllAutoCapitalization) { notifySettingsChanged() }
-            .onChange(of: keyboardAlignmentRawValue) { notifySettingsChanged() }
             .onChange(of: keySoundRawValue) { notifySettingsChanged() }
             .onChange(of: keySoundVolume) { notifySettingsChanged() }
             .onChange(of: mechanicalKeycaps) { notifySettingsChanged() }
+            .onChange(of: mechanicalThemeSoundRawValue) { notifySettingsChanged() }
         }
     }
 
-    private func refreshDictionaryCounts() {
-        guard let sharedDefaults = Self.sharedDefaults else {
-            learnedChineseCount = 0
-            englishUserWordsCount = 0
-            return
+    private var setupSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Get Started")
+                    .font(.headline)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Open Settings and tap Keyboards.", systemImage: "1.circle.fill")
+                    Label("Turn on OpenKeyboard.", systemImage: "2.circle.fill")
+                    Label("Allow Full Access for key sounds, keycaps, and stickers.", systemImage: "3.circle.fill")
+                }
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+
+                Button {
+                    openSettings()
+                } label: {
+                    Text("Open Settings")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Text("You can also type without Full Access. OpenKeyboard works offline.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 6)
         }
-        learnedChineseCount = PinyinNineKeyPreferenceStore(defaults: sharedDefaults).allPreferences.count
-        englishUserWordsCount = EnglishUserWordsStore(defaults: sharedDefaults).allWords.count
     }
 
-    /// Types a short word with the selected switch.
+    private var tryKeyboardSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    TextField("Try typing with OpenKeyboard…", text: $text, axis: .vertical)
+                        .lineLimit(1...4)
+                        .focused($isTesting)
+
+                    if !text.isEmpty {
+                        Button {
+                            text = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.tertiary)
+                                .frame(minWidth: 28, minHeight: 28)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear test text")
+                    }
+                }
+
+                if isTesting {
+                    HStack {
+                        Spacer()
+                        Button("Done") {
+                            isTesting = false
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                }
+            }
+        } header: {
+            Text("Try OpenKeyboard")
+        } footer: {
+            Text("Hold 🌐 to switch keyboards, or tap 🌐 to switch between English and Chinese.")
+        }
+    }
+
+    private func openSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            openURL(url)
+        }
+    }
+
     private func notifySettingsChanged() {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),

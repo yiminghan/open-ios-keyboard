@@ -874,7 +874,7 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         let mechanicalTheme = settings.mechanicalKeycaps
-            ? MechanicalKeyboardTheme.theme(for: settings.keySound)
+            ? MechanicalKeyboardTheme.theme(for: settings.resolvedMechanicalThemeSound)
             : nil
         keyboardView.isCompactHeight = isCompactHeight
         keyboardView.mechanicalTheme = mechanicalTheme

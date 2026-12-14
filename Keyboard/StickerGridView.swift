@@ -2,9 +2,14 @@ import KeyboardCore
 import UIKit
 
 final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionViewDelegate {
+    private enum GridEntry {
+        case sticker(StickerItem)
+        case emptyCustomHint
+    }
+
     private struct Section {
         let category: StickerCategory
-        let items: [StickerItem]
+        let items: [GridEntry]
     }
 
     var languageID: String = "en" {
@@ -51,6 +56,7 @@ final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionVie
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.register(StickerCell.self, forCellWithReuseIdentifier: StickerCell.reuseIdentifier)
+        collectionView.register(StickerEmptyHintCell.self, forCellWithReuseIdentifier: StickerEmptyHintCell.reuseIdentifier)
         collectionView.register(
             StickerSectionHeaderView.self,
             forSupplementaryViewOfKind: HorizontalStickerGridLayout.headerElementKind,
@@ -83,6 +89,8 @@ final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionVie
         toastLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         toastLabel.textColor = .white
         toastLabel.textAlignment = .center
+        toastLabel.numberOfLines = 2
+        toastLabel.lineBreakMode = .byWordWrapping
         toastContainer.addSubview(toastLabel)
 
         reloadStickers()
@@ -97,9 +105,12 @@ final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionVie
         var built: [Section] = []
         let customRecords = store.list()
         if !customRecords.isEmpty {
-            built.append(Section(category: .custom, items: customRecords.map(StickerItem.custom)))
+            built.append(Section(category: .custom, items: customRecords.map { .sticker(.custom($0)) }))
+            built.append(Section(category: .emojiStickers, items: BuiltInStickers.emojiStickers.map { .sticker($0) }))
+        } else {
+            built.append(Section(category: .emojiStickers, items: BuiltInStickers.emojiStickers.map { .sticker($0) }))
+            built.append(Section(category: .custom, items: [.emptyCustomHint]))
         }
-        built.append(Section(category: .emojiStickers, items: BuiltInStickers.emojiStickers))
         sections = built
 
         categoryStrip.languageID = languageID
@@ -117,6 +128,7 @@ final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionVie
         toastContainer.isHidden = false
         setNeedsLayout()
         layoutIfNeeded()
+        UIAccessibility.post(notification: .announcement, argument: message)
 
         UIView.animate(withDuration: 0.18) {
             self.toastContainer.alpha = 1
@@ -133,7 +145,7 @@ final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionVie
             }
         }
         toastWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: workItem)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: workItem)
     }
 
     override func layoutSubviews() {
@@ -152,17 +164,18 @@ final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionVie
         )
 
         if !toastContainer.isHidden {
-            let textSize = toastLabel.intrinsicContentSize
-            let toastW = min(bounds.width - 24, ceil(textSize.width) + 28)
-            let toastH: CGFloat = 32
+            let maxToastWidth = max(120, bounds.width - 24)
+            let measured = toastLabel.sizeThatFits(CGSize(width: maxToastWidth - 28, height: 64))
+            let toastW = min(maxToastWidth, ceil(measured.width) + 28)
+            let toastH = max(34, ceil(measured.height) + 14)
             toastContainer.frame = CGRect(
                 x: (bounds.width - toastW) / 2,
                 y: max(8, collectionView.frame.maxY - toastH - 8),
                 width: toastW,
                 height: toastH
             )
-            toastContainer.layer.cornerRadius = toastH / 2
-            toastLabel.frame = toastContainer.bounds.insetBy(dx: 12, dy: 0)
+            toastContainer.layer.cornerRadius = min(18, toastH / 2)
+            toastLabel.frame = toastContainer.bounds.insetBy(dx: 14, dy: 6)
         }
 
         if bounds.size != lastBoundsSize {
@@ -211,20 +224,33 @@ final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionVie
         _ collectionView: UICollectionView,
         cellForItemAt indexPath: IndexPath
     ) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(
-            withReuseIdentifier: StickerCell.reuseIdentifier,
-            for: indexPath
-        )
-        if let cell = cell as? StickerCell,
-           sections.indices.contains(indexPath.section),
-           sections[indexPath.section].items.indices.contains(indexPath.item) {
-            let item = sections[indexPath.section].items[indexPath.item]
-            cell.configure(
-                image: renderer.thumbnail(for: item, pointSize: 74),
-                accessibilityLabel: item.accessibilityLabel
-            )
+        guard sections.indices.contains(indexPath.section),
+              sections[indexPath.section].items.indices.contains(indexPath.item) else {
+            return collectionView.dequeueReusableCell(withReuseIdentifier: StickerCell.reuseIdentifier, for: indexPath)
         }
-        return cell
+        switch sections[indexPath.section].items[indexPath.item] {
+        case .sticker(let item):
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: StickerCell.reuseIdentifier,
+                for: indexPath
+            )
+            if let cell = cell as? StickerCell {
+                cell.configure(
+                    image: renderer.thumbnail(for: item, pointSize: 74),
+                    accessibilityLabel: item.accessibilityLabel
+                )
+            }
+            return cell
+        case .emptyCustomHint:
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: StickerEmptyHintCell.reuseIdentifier,
+                for: indexPath
+            )
+            if let cell = cell as? StickerEmptyHintCell {
+                cell.configure(isChinese: languageID.hasPrefix("zh"))
+            }
+            return cell
+        }
     }
 
     func collectionView(
@@ -246,7 +272,17 @@ final class StickerGridView: UIView, UICollectionViewDataSource, UICollectionVie
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard sections.indices.contains(indexPath.section),
               sections[indexPath.section].items.indices.contains(indexPath.item) else { return }
-        onSelectSticker?(sections[indexPath.section].items[indexPath.item])
+        switch sections[indexPath.section].items[indexPath.item] {
+        case .sticker(let item):
+            onSelectSticker?(item)
+        case .emptyCustomHint:
+            let isChinese = languageID.hasPrefix("zh")
+            showToast(
+                isChinese
+                    ? "在 OpenKeyboard 应用的“贴纸”中添加照片贴纸"
+                    : "Create photo stickers in the OpenKeyboard app"
+            )
+        }
     }
 }
 
@@ -424,6 +460,74 @@ private final class StickerCell: UICollectionViewCell {
             UIView.animate(withDuration: 0.12) {
                 self.contentView.transform = self.isHighlighted
                     ? CGAffineTransform(scaleX: 0.9, y: 0.9)
+                    : .identity
+            }
+        }
+    }
+}
+
+private final class StickerEmptyHintCell: UICollectionViewCell {
+    static let reuseIdentifier = "stickerEmptyHintCell"
+
+    private let cardView = UIView()
+    private let iconView = UIImageView()
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        cardView.layer.cornerRadius = 14
+        cardView.layer.cornerCurve = .continuous
+        cardView.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.08)
+                : UIColor.black.withAlphaComponent(0.05)
+        }
+        contentView.addSubview(cardView)
+
+        let config = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+        iconView.image = UIImage(systemName: "plus.circle", withConfiguration: config)
+        iconView.tintColor = .secondaryLabel
+        iconView.contentMode = .scaleAspectFit
+        cardView.addSubview(iconView)
+
+        label.font = .systemFont(ofSize: 10, weight: .semibold)
+        label.textColor = .secondaryLabel
+        label.textAlignment = .center
+        label.numberOfLines = 2
+        cardView.addSubview(label)
+
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(isChinese: Bool) {
+        label.text = isChinese ? "制作贴纸" : "Add Photo"
+        accessibilityLabel = isChinese ? "在 OpenKeyboard 应用中添加照片贴纸" : "Create photo stickers in the OpenKeyboard app"
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        cardView.frame = contentView.bounds.insetBy(dx: 2, dy: 2)
+        let b = cardView.bounds
+        let iconSize: CGFloat = 22
+        let labelHeight: CGFloat = 24
+        let spacing: CGFloat = 2
+        let totalH = iconSize + spacing + labelHeight
+        let startY = max(4, (b.height - totalH) / 2)
+        iconView.frame = CGRect(x: (b.width - iconSize) / 2, y: startY, width: iconSize, height: iconSize)
+        label.frame = CGRect(x: 4, y: iconView.frame.maxY + spacing, width: max(0, b.width - 8), height: labelHeight)
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.12) {
+                self.contentView.transform = self.isHighlighted
+                    ? CGAffineTransform(scaleX: 0.92, y: 0.92)
                     : .identity
             }
         }

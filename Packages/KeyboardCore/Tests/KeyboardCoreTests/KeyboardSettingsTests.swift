@@ -2,16 +2,36 @@ import Foundation
 import Testing
 @testable import KeyboardCore
 
-@Test func defaultSettingsDisableAutoShiftOnly() {
+@Test func defaultSettingsEnableAutoCapitalization() {
     let settings = KeyboardSettings()
-    #expect(!settings.autoCapitalize)
+    #expect(settings.autoCapitalize)
     #expect(!settings.skipAllAutoCapitalization)
-    #expect(!settings.allowsAutoShift)
+    #expect(settings.allowsAutoShift)
     #expect(settings.allowsWordAutoCapitalization)
     #expect(settings.keyboardAlignment == .full)
     #expect(settings.keySound == .tactile)
+    #expect(settings.resolvedMechanicalThemeSound == .tactile)
     #expect(settings.keySoundVolume == 0.7)
     #expect(!settings.mechanicalKeycaps)
+}
+
+@Test func mechanicalThemePersistsWhenKeySoundIsMuted() throws {
+    let suiteName = "org.openkeyboard.tests.theme.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let mutedWithTheme = KeyboardSettings(
+        keySound: .off,
+        mechanicalKeycaps: true,
+        mechanicalThemeSound: .softPebble
+    )
+    #expect(mutedWithTheme.resolvedMechanicalThemeSound == .softPebble)
+    mutedWithTheme.save(to: defaults)
+
+    let loaded = KeyboardSettings.load(from: defaults)
+    #expect(loaded.keySound == .off)
+    #expect(loaded.mechanicalThemeSound == .softPebble)
+    #expect(loaded.resolvedMechanicalThemeSound == .softPebble)
 }
 
 @Test func skipAllAutoCapitalizationOverridesAutoShift() {
@@ -33,12 +53,13 @@ import Testing
     #expect(KeyboardSettings.load(from: nil) == KeyboardSettings())
 
     let updated = KeyboardSettings(
-        autoCapitalize: true,
+        autoCapitalize: false,
         skipAllAutoCapitalization: true,
         keyboardAlignment: .right,
         keySound: .creamy,
         keySoundVolume: 0.25,
-        mechanicalKeycaps: true
+        mechanicalKeycaps: true,
+        mechanicalThemeSound: .creamy
     )
     updated.save(to: defaults)
     #expect(KeyboardSettings.load(from: defaults) == updated)

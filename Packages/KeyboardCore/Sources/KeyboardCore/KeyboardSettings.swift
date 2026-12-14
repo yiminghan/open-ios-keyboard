@@ -18,8 +18,10 @@ public struct KeyboardSettings: Equatable, Sendable {
         public static let keySound = "keySound"
         public static let keySoundVolume = "keySoundVolume"
         public static let mechanicalKeycaps = "mechanicalKeycaps"
+        public static let mechanicalThemeSound = "mechanicalThemeSound"
     }
 
+    public static let defaultAutoCapitalize = true
     public static let defaultKeySound = KeySound.tactile
     public static let defaultKeySoundVolume = 0.7
     public static let defaultMechanicalKeycaps = false
@@ -42,13 +44,17 @@ public struct KeyboardSettings: Equatable, Sendable {
     /// Renders keys as physical mechanical keycaps styled after the selected switch.
     public var mechanicalKeycaps: Bool
 
+    /// Preferred switch colorway for mechanical keycaps, preserved even when key sounds are muted.
+    public var mechanicalThemeSound: KeySound
+
     public init(
-        autoCapitalize: Bool = false,
+        autoCapitalize: Bool = KeyboardSettings.defaultAutoCapitalize,
         skipAllAutoCapitalization: Bool = false,
         keyboardAlignment: KeyboardAlignment = .full,
         keySound: KeySound = KeyboardSettings.defaultKeySound,
         keySoundVolume: Double = KeyboardSettings.defaultKeySoundVolume,
-        mechanicalKeycaps: Bool = KeyboardSettings.defaultMechanicalKeycaps
+        mechanicalKeycaps: Bool = KeyboardSettings.defaultMechanicalKeycaps,
+        mechanicalThemeSound: KeySound? = nil
     ) {
         self.autoCapitalize = autoCapitalize
         self.skipAllAutoCapitalization = skipAllAutoCapitalization
@@ -56,6 +62,17 @@ public struct KeyboardSettings: Equatable, Sendable {
         self.keySound = keySound
         self.keySoundVolume = min(max(keySoundVolume, 0), 1)
         self.mechanicalKeycaps = mechanicalKeycaps
+        let fallbackTheme = keySound == .off ? KeyboardSettings.defaultKeySound : keySound
+        let requestedTheme = mechanicalThemeSound ?? fallbackTheme
+        self.mechanicalThemeSound = requestedTheme == .off ? fallbackTheme : requestedTheme
+    }
+
+    /// Non-`.off` switch sound used to resolve the mechanical keyboard colorway.
+    public var resolvedMechanicalThemeSound: KeySound {
+        if keySound != .off {
+            return keySound
+        }
+        return mechanicalThemeSound == .off ? Self.defaultKeySound : mechanicalThemeSound
     }
 
     public var allowsAutoShift: Bool {
@@ -74,13 +91,17 @@ public struct KeyboardSettings: Equatable, Sendable {
         guard let defaults else { return KeyboardSettings() }
         let alignment = defaults.string(forKey: Key.keyboardAlignment)
             .flatMap(KeyboardAlignment.init(rawValue:)) ?? .full
+        let autoCapitalize = (defaults.object(forKey: Key.autoCapitalize) as? Bool) ?? defaultAutoCapitalize
+        let keySound = defaults.string(forKey: Key.keySound).flatMap(KeySound.init(rawValue:)) ?? defaultKeySound
+        let mechanicalThemeSound = defaults.string(forKey: Key.mechanicalThemeSound).flatMap(KeySound.init(rawValue:))
         return KeyboardSettings(
-            autoCapitalize: defaults.bool(forKey: Key.autoCapitalize),
+            autoCapitalize: autoCapitalize,
             skipAllAutoCapitalization: defaults.bool(forKey: Key.skipAllAutoCapitalization),
             keyboardAlignment: alignment,
-            keySound: defaults.string(forKey: Key.keySound).flatMap(KeySound.init(rawValue:)) ?? defaultKeySound,
+            keySound: keySound,
             keySoundVolume: (defaults.object(forKey: Key.keySoundVolume) as? Double) ?? defaultKeySoundVolume,
-            mechanicalKeycaps: defaults.bool(forKey: Key.mechanicalKeycaps)
+            mechanicalKeycaps: defaults.bool(forKey: Key.mechanicalKeycaps),
+            mechanicalThemeSound: mechanicalThemeSound
         )
     }
 
@@ -91,6 +112,7 @@ public struct KeyboardSettings: Equatable, Sendable {
         defaults?.set(keySound.rawValue, forKey: Key.keySound)
         defaults?.set(keySoundVolume, forKey: Key.keySoundVolume)
         defaults?.set(mechanicalKeycaps, forKey: Key.mechanicalKeycaps)
+        defaults?.set(mechanicalThemeSound.rawValue, forKey: Key.mechanicalThemeSound)
     }
 
     public static func appGroupIdentifier(forBundleIdentifier bundleIdentifier: String?) -> String {

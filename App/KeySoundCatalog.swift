@@ -86,8 +86,8 @@ extension KeySound.Category {
 
     var title: String {
         switch self {
-        case .subtle: "Subtle & Soft"
-        case .creamy: "Creamy & Nutty"
+        case .subtle: "Soft & Quiet"
+        case .creamy: "Creamy & Deep"
         case .classic: "Classic Mechanical"
         }
     }

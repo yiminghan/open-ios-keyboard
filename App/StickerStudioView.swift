@@ -3,57 +3,61 @@ import CoreImage.CIFilterBuiltins
 import KeyboardCore
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import Vision
 
 struct StickerStudioView: View {
+    private struct PendingSticker: Identifiable {
+        let id = UUID()
+        let pngData: Data
+        let usedSubjectCutout: Bool
+    }
+
     @State private var records: [CustomStickerRecord] = []
     @State private var selectedPhoto: PhotosPickerItem?
+    @State private var pendingSticker: PendingSticker?
+    @State private var previewRecord: CustomStickerRecord?
+    @State private var isEditing = false
     @State private var isProcessing = false
+    @State private var statusBanner: String?
     @State private var errorMessage: String?
 
     private let store = StickerStore.shared()
-    private let columns = [GridItem(.adaptive(minimum: 92), spacing: 14)]
+    private let columns = [GridItem(.adaptive(minimum: 96), spacing: 14)]
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        HStack {
-                            if isProcessing {
-                                ProgressView()
-                                    .tint(.white)
-                            } else {
-                                Image(systemName: "plus.circle.fill")
-                            }
-                            Text(isProcessing ? "Creating Sticker..." : "Create Sticker from Photo")
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isProcessing || !store.isAvailable)
+                headerControls
 
-                    Text("Lifts the subject out of your photo on-device with a white iOS-style die-cut outline. Tap any sticker in the keyboard's Stickers tab to copy and paste it into chats.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
+                if let statusBanner {
+                    Label(statusBanner, systemImage: "checkmark.circle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.green)
+                        .padding(.horizontal)
                 }
-                .padding(.horizontal)
 
-                if records.isEmpty {
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal)
+                }
+
+                if !store.isAvailable {
                     ContentUnavailableView(
-                        "No Custom Stickers Yet",
-                        systemImage: "sparkles.rectangle.stack",
-                        description: Text("Pick a photo above to make your own die-cut sticker, or use the built-in Emoji stickers right away.")
+                        "Storage Unavailable",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text("Shared sticker storage could not be opened right now.")
                     )
-                    .padding(.top, 24)
+                    .padding(.top, 20)
+                } else if records.isEmpty {
+                    ContentUnavailableView(
+                        "No Photo Stickers Yet",
+                        systemImage: "sparkles.rectangle.stack",
+                        description: Text("Pick a photo above to make your first sticker. Built-in emoji stickers are already ready on your keyboard.")
+                    )
+                    .padding(.top, 20)
                 } else {
                     LazyVGrid(columns: columns, spacing: 14) {
                         ForEach(records) { record in
@@ -66,46 +70,135 @@ struct StickerStudioView: View {
             .padding(.vertical)
         }
         .navigationTitle("Stickers")
+        .toolbar {
+            if !records.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isEditing ? "Done" : "Edit") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            isEditing.toggle()
+                        }
+                    }
+                }
+            }
+        }
         .onAppear { reload() }
         .onChange(of: selectedPhoto) { _, newItem in
             guard let newItem else { return }
-            Task { await importSticker(from: newItem) }
+            Task { await prepareSticker(from: newItem) }
         }
+        .sheet(item: $pendingSticker) { pending in
+            PendingStickerSheet(
+                pngData: pending.pngData,
+                usedSubjectCutout: pending.usedSubjectCutout,
+                onSave: { savePendingSticker(pending) },
+                onCancel: { pendingSticker = nil }
+            )
+            .presentationDetents([.medium])
+        }
+        .sheet(item: $previewRecord) { record in
+            StickerDetailSheet(
+                pngData: store.pngData(for: record),
+                onCopy: {
+                    copySticker(record)
+                },
+                onDelete: {
+                    previewRecord = nil
+                    deleteSticker(record)
+                }
+            )
+            .presentationDetents([.medium])
+        }
+    }
+
+    private var headerControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                HStack {
+                    if isProcessing {
+                        ProgressView()
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "plus.circle.fill")
+                    }
+                    Text(isProcessing ? "Preparing Sticker…" : "Create Sticker from Photo")
+                        .fontWeight(.semibold)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isProcessing || !store.isAvailable)
+
+            Text("Open Emoji → Stickers on your keyboard and tap any sticker to copy and paste it into a chat.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal)
     }
 
     @ViewBuilder
     private func stickerCell(_ record: CustomStickerRecord) -> some View {
         ZStack(alignment: .topTrailing) {
-            Group {
-                if let data = store.pngData(for: record), let uiImage = UIImage(data: data) {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(6)
+            Button {
+                if isEditing {
+                    deleteSticker(record)
                 } else {
-                    Image(systemName: "photo")
-                        .foregroundStyle(.secondary)
+                    previewRecord = record
+                }
+            } label: {
+                Group {
+                    if let data = store.pngData(for: record), let uiImage = UIImage(data: data) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(8)
+                    } else {
+                        Image(systemName: "photo")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(height: 100)
+                .frame(maxWidth: .infinity)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isEditing ? "Delete sticker" : "Sticker preview")
+            .contextMenu {
+                Button {
+                    copySticker(record)
+                } label: {
+                    Label("Copy Sticker", systemImage: "doc.on.doc")
+                }
+                Button(role: .destructive) {
+                    deleteSticker(record)
+                } label: {
+                    Label("Delete", systemImage: "trash")
                 }
             }
-            .frame(height: 96)
-            .frame(maxWidth: .infinity)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-            Button {
-                deleteSticker(record)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 20))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, Color.black.opacity(0.6))
+            if isEditing {
+                Button {
+                    deleteSticker(record)
+                } label: {
+                    Image(systemName: "minus.circle.fill")
+                        .font(.system(size: 24))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .red)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: 8, y: -8)
+                .accessibilityLabel("Delete sticker")
             }
-            .offset(x: 4, y: -4)
-            .accessibilityLabel("Delete sticker")
         }
     }
 
     private func reload() {
         records = store.list()
+        if records.isEmpty {
+            isEditing = false
+        }
     }
 
     private func deleteSticker(_ record: CustomStickerRecord) {
@@ -114,9 +207,16 @@ struct StickerStudioView: View {
         notifySettingsChanged()
     }
 
-    private func importSticker(from item: PhotosPickerItem) async {
+    private func copySticker(_ record: CustomStickerRecord) {
+        guard let data = store.pngData(for: record) else { return }
+        UIPasteboard.general.setData(data, forPasteboardType: UTType.png.identifier)
+        showStatus("Copied! Paste into any chat.")
+    }
+
+    private func prepareSticker(from item: PhotosPickerItem) async {
         isProcessing = true
         errorMessage = nil
+        statusBanner = nil
         defer {
             isProcessing = false
             selectedPhoto = nil
@@ -128,18 +228,42 @@ struct StickerStudioView: View {
                 errorMessage = "Could not load the selected photo."
                 return
             }
-            let pngData = await Task.detached(priority: .userInitiated) {
-                PhotoStickerCreator.createStickerPNG(from: sourceImage)
+            let result = await Task.detached(priority: .userInitiated) {
+                PhotoStickerCreator.createSticker(from: sourceImage)
             }.value
-            guard let pngData else {
+            guard let result else {
                 errorMessage = "Could not create a sticker from that photo."
                 return
             }
-            try store.save(pngData: pngData)
+            pendingSticker = PendingSticker(
+                pngData: result.pngData,
+                usedSubjectCutout: result.usedSubjectCutout
+            )
+        } catch {
+            errorMessage = "Could not load the selected photo."
+        }
+    }
+
+    private func savePendingSticker(_ pending: PendingSticker) {
+        do {
+            try store.save(pngData: pending.pngData)
+            pendingSticker = nil
             reload()
             notifySettingsChanged()
+            showStatus("Saved! Find it under Emoji → Stickers on your keyboard.")
         } catch {
-            errorMessage = error.localizedDescription
+            pendingSticker = nil
+            errorMessage = "Could not save your sticker. Please try again."
+        }
+    }
+
+    private func showStatus(_ message: String) {
+        statusBanner = message
+        Task {
+            try? await Task.sleep(for: .seconds(3.5))
+            if statusBanner == message {
+                statusBanner = nil
+            }
         }
     }
 
@@ -154,15 +278,150 @@ struct StickerStudioView: View {
     }
 }
 
-private enum PhotoStickerCreator {
-    /// Lifts the foreground subject with Vision (falling back to a rounded crop) and adds an iOS die-cut white border + shadow.
-    static func createStickerPNG(from source: UIImage, maxDimension: CGFloat = 420) -> Data? {
-        let normalized = normalizeOrientation(source, maxDimension: 1024)
-        let subject = liftSubject(from: normalized) ?? roundedCropFallback(from: normalized)
-        guard let sticker = addDieCutBorderAndShadow(to: subject, maxDimension: maxDimension) else {
-            return subject.pngData()
+private struct PendingStickerSheet: View {
+    let pngData: Data
+    let usedSubjectCutout: Bool
+    let onSave: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                Spacer(minLength: 4)
+
+                if let uiImage = UIImage(data: pngData) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 210, maxHeight: 210)
+                        .padding(16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                }
+
+                if !usedSubjectCutout {
+                    Text("Couldn't separate a single subject, so a rounded sticker was created instead.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    onSave()
+                } label: {
+                    Text("Save Sticker")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            }
+            .padding(20)
+            .navigationTitle("Preview Sticker")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: onCancel)
+                }
+            }
         }
-        return sticker.pngData()
+    }
+}
+
+private struct StickerDetailSheet: View {
+    let pngData: Data?
+    let onCopy: () -> Void
+    let onDelete: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+    @State private var showingDeleteConfirmation = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                Spacer(minLength: 4)
+
+                if let pngData, let uiImage = UIImage(data: pngData) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 210, maxHeight: 210)
+                        .padding(16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                }
+
+                Spacer(minLength: 4)
+
+                VStack(spacing: 10) {
+                    Button {
+                        onCopy()
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied!" : "Copy Sticker", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    Button(role: .destructive) {
+                        showingDeleteConfirmation = true
+                    } label: {
+                        Text("Delete Sticker")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(20)
+            .navigationTitle("Sticker")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .confirmationDialog(
+                "Delete this sticker?",
+                isPresented: $showingDeleteConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("Delete Sticker", role: .destructive, action: onDelete)
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+    }
+}
+
+private enum PhotoStickerCreator {
+    struct Result: Sendable {
+        let pngData: Data
+        let usedSubjectCutout: Bool
+    }
+
+    static func createSticker(from source: UIImage, maxDimension: CGFloat = 420) -> Result? {
+        let normalized = normalizeOrientation(source, maxDimension: 1024)
+        let lifted = liftSubject(from: normalized)
+        let subject = lifted ?? roundedCropFallback(from: normalized)
+        let usedSubjectCutout = lifted != nil
+        guard let sticker = addDieCutBorderAndShadow(to: subject, maxDimension: maxDimension),
+              let data = sticker.pngData() ?? subject.pngData()
+        else {
+            return nil
+        }
+        return Result(pngData: data, usedSubjectCutout: usedSubjectCutout)
     }
 
     private static func liftSubject(from image: UIImage) -> UIImage? {
