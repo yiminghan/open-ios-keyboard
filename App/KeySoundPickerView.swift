@@ -1,7 +1,7 @@
 import KeyboardCore
 import SwiftUI
 
-/// Dedicated visual studio for browsing, auditioning, and selecting mechanical switch sounds.
+/// Unified studio for customizing mechanical keycaps, switch sound, and volume.
 struct KeySoundPickerView: View {
     private enum Filter: Hashable {
         case all
@@ -18,15 +18,45 @@ struct KeySoundPickerView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @Binding var selectedSound: KeySound
+    @Binding var mechanicalThemeSound: KeySound
+    @Binding var mechanicalKeycaps: Bool
     @Binding var volume: Double
-    @State private var previewPlayer = KeySoundPlayer()
 
+    @State private var previewPlayer = KeySoundPlayer()
     @State private var activeFilter: Filter = .all
     @State private var auditioningSound: KeySound?
     @State private var auditionTask: Task<Void, Never>?
     @State private var selectionFeedbackCounter = 0
-    @State private var testText = ""
-    @FocusState private var isTesting: Bool
+
+    private var isSoundEnabled: Bool {
+        selectedSound != .off
+    }
+
+    private var activePreset: KeySound {
+        selectedSound != .off ? selectedSound : mechanicalThemeSound
+    }
+
+    private var soundEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { isSoundEnabled },
+            set: { enabled in
+                if enabled {
+                    let restored = mechanicalThemeSound == .off ? KeyboardSettings.defaultKeySound : mechanicalThemeSound
+                    selectedSound = restored
+                    audition(restored)
+                } else {
+                    if selectedSound != .off {
+                        mechanicalThemeSound = selectedSound
+                    }
+                    auditionTask?.cancel()
+                    auditioningSound = nil
+                    selectedSound = .off
+                    previewPlayer.configure(sound: .off, volume: volume)
+                }
+                selectionFeedbackCounter += 1
+            }
+        )
+    }
 
     private var cardColumns: [GridItem] {
         let count = horizontalSizeClass == .regular ? 2 : 1
@@ -42,11 +72,10 @@ struct KeySoundPickerView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                filterBar
+            VStack(alignment: .leading, spacing: 20) {
+                controlsCard
 
-                offOptionCard
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                filterBar
 
                 ForEach(visibleCategories, id: \.self) { category in
                     VStack(alignment: .leading, spacing: 12) {
@@ -58,36 +87,27 @@ struct KeySoundPickerView: View {
                             ForEach(category.sounds, id: \.self) { sound in
                                 KeyboardSoundCard(
                                     sound: sound,
-                                    isSelected: selectedSound == sound,
+                                    isSelected: activePreset == sound,
                                     isAuditioning: auditioningSound == sound,
-                                    onSelect: { select(sound) },
-                                    onAudition: { audition(sound) }
+                                    onTap: { select(sound) }
                                 )
                             }
                         }
                     }
                 }
-
-                Text("Key sounds require Full Access and respect Silent Mode.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 4)
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            .padding(.bottom, 24)
+            .padding(.bottom, 28)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Key Sounds")
+        .navigationTitle("Style & Sound")
         .navigationBarTitleDisplayMode(.large)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if selectedSound != .off {
-                acousticControlDock
-            }
-        }
         .sensoryFeedback(.selection, trigger: selectionFeedbackCounter)
         .onAppear {
+            if selectedSound != .off && mechanicalThemeSound != selectedSound {
+                mechanicalThemeSound = selectedSound
+            }
             previewPlayer.configure(sound: selectedSound, volume: volume)
             previewPlayer.activate()
         }
@@ -99,6 +119,75 @@ struct KeySoundPickerView: View {
         .onChange(of: volume) {
             previewPlayer.configure(sound: selectedSound, volume: volume)
         }
+    }
+
+    private var controlsCard: some View {
+        let accent = activePreset.presentation?.accentColor ?? .accentColor
+        return VStack(alignment: .leading, spacing: 14) {
+            Toggle(isOn: $mechanicalKeycaps) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Mechanical Keycaps")
+                        .font(.body.weight(.medium))
+                    Text("Styles your keys to match the preset below.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            Toggle(isOn: soundEnabledBinding) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Key Sounds")
+                        .font(.body.weight(.medium))
+                    Text(isSoundEnabled ? activePreset.displayName : "Muted — visual style still applies")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if isSoundEnabled {
+                Divider()
+
+                HStack(spacing: 10) {
+                    Image(systemName: "speaker.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Slider(value: $volume, in: 0...1) {
+                        Text("Volume")
+                    } onEditingChanged: { isEditing in
+                        if !isEditing {
+                            audition(activePreset)
+                        }
+                    }
+                    .tint(accent)
+
+                    Image(systemName: "speaker.wave.3.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Button {
+                        audition(activePreset)
+                    } label: {
+                        Image(systemName: auditioningSound == activePreset ? "waveform" : "play.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(accent))
+                            .symbolEffect(.variableColor.iterative, isActive: auditioningSound == activePreset)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Replay \(activePreset.displayName) preview")
+                }
+
+                Text("Tap any preset below to select and hear it. Sounds require Full Access and follow Silent Mode.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     private var filterBar: some View {
@@ -140,120 +229,14 @@ struct KeySoundPickerView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var offOptionCard: some View {
-        let isSelected = selectedSound == .off
-        return Button {
-            select(.off)
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-                        .frame(width: 44, height: 34)
-                    Image(systemName: "speaker.slash.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-
-                Text(KeySound.off.displayName)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-
-                Spacer(minLength: 8)
-
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.45))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private var acousticControlDock: some View {
-        let accent = selectedSound.presentation?.accentColor ?? .accentColor
-        return VStack(spacing: 4) {
-            HStack(spacing: 10) {
-                if let presentation = selectedSound.presentation {
-                    Image(presentation.imageName)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 44, height: 28)
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
-                        )
-                }
-
-                Text(selectedSound.displayName)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-
-                Spacer(minLength: 4)
-                Slider(value: $volume, in: 0...1) {
-                    Text("Volume")
-                } onEditingChanged: { isEditing in
-                    if !isEditing {
-                        audition(selectedSound)
-                    }
-                }
-                .frame(maxWidth: 124)
-
-                Image(systemName: "speaker.wave.3.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Button {
-                    audition(selectedSound)
-                } label: {
-                    Image(systemName: auditioningSound == selectedSound ? "waveform" : "play.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(accent.gradient))
-                        .frame(height: 44)
-                        .contentShape(Rectangle())
-                        .symbolEffect(.variableColor.iterative, isActive: auditioningSound == selectedSound)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Play typing demo")
-            }
-
-            HStack(spacing: 12) {
-                TextField("Type to test", text: $testText)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($isTesting)
-                    .submitLabel(.done)
-                    .onSubmit { isTesting = false }
-                if isTesting {
-                    Button("Done") { isTesting = false }
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .frame(minHeight: 44)
-                }
-            }
-            .frame(minHeight: 44)
-        }
-        .tint(accent)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
-        .background(.regularMaterial)
-        .overlay(alignment: .top) {
-            Divider()
-        }
-    }
-
     private func select(_ sound: KeySound) {
         auditionTask?.cancel()
         auditioningSound = nil
-        selectedSound = sound
-        audition(sound)
+        mechanicalThemeSound = sound
+        if isSoundEnabled {
+            selectedSound = sound
+            audition(sound)
+        }
         selectionFeedbackCounter += 1
     }
 
@@ -308,8 +291,7 @@ private struct KeyboardSoundCard: View {
     let sound: KeySound
     let isSelected: Bool
     let isAuditioning: Bool
-    let onSelect: () -> Void
-    let onAudition: () -> Void
+    let onTap: () -> Void
 
     private var presentation: KeySoundPresentation? {
         sound.presentation
@@ -320,30 +302,30 @@ private struct KeyboardSoundCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            heroPhoto
-            cardFooter
+        Button(action: onTap) {
+            VStack(spacing: 0) {
+                heroPhoto
+                cardFooter
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? highlightColor : Color.primary.opacity(0.08),
+                        lineWidth: isSelected ? 2 : 0.5
+                    )
+            )
+            .shadow(
+                color: isSelected ? highlightColor.opacity(0.16) : Color.black.opacity(0.055),
+                radius: isSelected ? 9 : 6,
+                x: 0,
+                y: isSelected ? 6 : 3
+            )
+            .animation(.snappy(duration: 0.22), value: isSelected)
         }
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(
-                    isSelected ? highlightColor : Color.primary.opacity(0.08),
-                    lineWidth: isSelected ? 2 : 0.5
-                )
-        )
-        .shadow(
-            color: isSelected ? highlightColor.opacity(0.16) : Color.black.opacity(0.055),
-            radius: isSelected ? 9 : 6,
-            x: 0,
-            y: isSelected ? 6 : 3
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .onTapGesture(perform: onSelect)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .animation(.snappy(duration: 0.22), value: isSelected)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var heroPhoto: some View {
@@ -371,7 +353,7 @@ private struct KeyboardSoundCard: View {
 
             HStack {
                 if let presentation {
-                    Text(presentation.switchType)
+                    Text(presentation.feelLabel)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.95))
                         .padding(.horizontal, 10)
@@ -399,36 +381,27 @@ private struct KeyboardSoundCard: View {
 
     private var cardFooter: some View {
         HStack(alignment: .center, spacing: 12) {
-            Text(sound.displayName)
-                .font(.headline)
-                .foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sound.displayName)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Text(sound.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
 
             Spacer(minLength: 4)
 
-            Button(action: onAudition) {
-                ZStack {
-                    Circle()
-                        .fill(
-                            isAuditioning
-                                ? highlightColor
-                                : (isSelected ? highlightColor.opacity(0.18) : Color(uiColor: .tertiarySystemGroupedBackground))
-                        )
-                        .frame(width: 34, height: 34)
-
-                    Image(systemName: isAuditioning ? "waveform" : "play.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(isAuditioning ? .white : (isSelected ? highlightColor : .primary))
-                        .offset(x: isAuditioning ? 0 : 1)
-                        .symbolEffect(.variableColor.iterative, isActive: isAuditioning)
-                }
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            if isAuditioning {
+                Image(systemName: "waveform")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(highlightColor)
+                    .symbolEffect(.variableColor.iterative, isActive: true)
+                    .frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Preview \(sound.displayName)")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 9)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 }

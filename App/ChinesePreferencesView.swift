@@ -24,10 +24,16 @@ struct ChinesePreferencesView: View {
             return nil
         }
 
-        var isReadingOnlyLead: Bool {
-            guard preference.preferredReading != nil else { return false }
-            let topCandidateRev = preference.candidates.first?.revision ?? 0
-            return preference.preferredReadingRevision > topCandidateRev
+        var primaryTitle: String {
+            if let firstCandidate = preference.candidates.first?.text {
+                return firstCandidate
+            }
+            return displayReading ?? key
+        }
+
+        var secondaryCandidatePreview: String? {
+            let others = preference.candidates.dropFirst().prefix(2).map(\.text)
+            return others.isEmpty ? nil : others.joined(separator: " · ")
         }
 
         var searchableText: String {
@@ -43,7 +49,7 @@ struct ChinesePreferencesView: View {
             return parts.joined(separator: " ").lowercased()
         }
 
-        private static func format(reading: [String]) -> String {
+        static func format(reading: [String]) -> String {
             reading.map(PinyinEngine.displayForm(ofSyllable:)).joined(separator: "'")
         }
     }
@@ -51,6 +57,7 @@ struct ChinesePreferencesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var entries: [Entry] = []
     @State private var searchText = ""
+    @State private var selectedEntry: Entry?
     @State private var showingClearConfirmation = false
     @State private var notificationObserver: DarwinNotificationObserver?
 
@@ -66,89 +73,84 @@ struct ChinesePreferencesView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if !entries.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    TextField("Search digits, pinyin, or text", text: $searchText)
-                        .font(.subheadline)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.search)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.subheadline)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Clear search")
-                    }
+        List {
+            if store == nil {
+                Section {
+                    ContentUnavailableView(
+                        "Learning Data Unavailable",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text("Shared keyboard storage could not be opened right now.")
+                    )
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .padding(.horizontal, 20)
-                .padding(.top, 4)
-                .padding(.bottom, 6)
-            }
-
-            List {
-                if entries.isEmpty {
-                    Section {
-                        ContentUnavailableView(
-                            "No Saved Preferences",
-                            systemImage: "character.book.closed"
-                        )
-                        .frame(maxWidth: .infinity)
+            } else if entries.isEmpty {
+                Section {
+                    ContentUnavailableView(
+                        "No Learned Words Yet",
+                        systemImage: "character.book.closed",
+                        description: Text("As you type with Chinese 9-Key Pinyin, OpenKeyboard remembers the words you pick most and lists them here.")
+                    )
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                }
+            } else if filteredEntries.isEmpty {
+                Section {
+                    ContentUnavailableView.search(text: searchText)
                         .listRowBackground(Color.clear)
-                    }
-                } else if filteredEntries.isEmpty {
-                    Section {
-                        ContentUnavailableView.search(text: searchText)
-                            .listRowBackground(Color.clear)
-                    }
-                } else {
-                    Section("Learned Combinations (\(filteredEntries.count))") {
-                        ForEach(filteredEntries) { entry in
+                }
+            } else {
+                Section("Learned Words (\(filteredEntries.count))") {
+                    ForEach(filteredEntries) { entry in
+                        Button {
+                            selectedEntry = entry
+                        } label: {
                             PreferenceRow(entry: entry)
                         }
-                        .onDelete(perform: deleteEntries)
+                        .buttonStyle(.plain)
                     }
+                    .onDelete(perform: deleteEntries)
                 }
             }
-            .listStyle(.insetGrouped)
-            .contentMargins(.top, entries.isEmpty ? nil : 4, for: .scrollContent)
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable { reload() }
         }
-        .background(Color(.systemGroupedBackground))
-        .navigationTitle("9-Key Preferences")
+        .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
+        .searchable(text: $searchText, prompt: "Search words or pinyin")
+        .refreshable { reload() }
+        .navigationTitle("Chinese 9-Key Learning")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             if !entries.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Clear All", role: .destructive) {
-                        showingClearConfirmation = true
+                    Menu {
+                        Button("Reset Learning", role: .destructive) {
+                            showingClearConfirmation = true
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .accessibilityLabel("More actions")
                     }
                 }
             }
         }
+        .sheet(item: $selectedEntry) { entry in
+            PreferenceDetailSheet(entry: entry) {
+                selectedEntry = nil
+                deleteEntry(key: entry.key)
+            }
+            .presentationDetents([.medium])
+        }
         .confirmationDialog(
-            "Reset all Chinese 9-key preferences?",
+            "Reset Chinese 9-key learning?",
             isPresented: $showingClearConfirmation,
             titleVisibility: .visible
         ) {
-            Button("Clear All Preferences", role: .destructive) {
+            Button("Reset Learning", role: .destructive) {
                 clearAll()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The Chinese 9-key keyboard will return to default dictionary rankings for all combinations.")
+            Text("OpenKeyboard will forget your preferred 9-key word choices and start fresh.")
         }
         .onAppear {
             reload()
@@ -189,6 +191,12 @@ struct ChinesePreferencesView: View {
         notifyKeyboardExtension()
     }
 
+    private func deleteEntry(key: String) {
+        store?.removePreference(forKey: key)
+        reload()
+        notifyKeyboardExtension()
+    }
+
     private func clearAll() {
         store?.clear()
         reload()
@@ -208,72 +216,89 @@ struct ChinesePreferencesView: View {
     private struct PreferenceRow: View {
         let entry: Entry
 
-        private static let padLetters: [Character: String] = [
-            "2": "abc", "3": "def", "4": "ghi", "5": "jkl",
-            "6": "mno", "7": "pqrs", "8": "tuv", "9": "wxyz",
-        ]
-
-        private var singleKeyLetters: String? {
-            guard entry.key.count == 1, let digit = entry.key.first else { return nil }
-            return Self.padLetters[digit]
-        }
-
         var body: some View {
-            HStack(alignment: .center, spacing: 8) {
-                HStack(spacing: 4) {
-                    Text(entry.key)
-                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                    if let singleKeyLetters {
-                        Text(singleKeyLetters)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .fixedSize()
-
-                if let reading = entry.displayReading {
-                    Text(reading)
-                        .font(.subheadline)
-                        .foregroundStyle(entry.isReadingOnlyLead ? Color.accentColor : .secondary)
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.primaryTitle)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
+
+                    if let reading = entry.displayReading, reading != entry.primaryTitle {
+                        Text(reading)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 8)
 
-                if !entry.preference.candidates.isEmpty {
-                    let visible = Array(entry.preference.candidates.prefix(3))
-                    let extraCount = entry.preference.candidates.count - visible.count
-                    HStack(spacing: 6) {
-                        ForEach(Array(visible.enumerated()), id: \.offset) { index, choice in
-                            let isLead = index == 0 && !entry.isReadingOnlyLead
-                            HStack(spacing: 3) {
-                                Text(choice.text)
-                                    .font(.subheadline.weight(isLead ? .semibold : .regular))
-                                if choice.count > 1 {
-                                    Text("×\(choice.count)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(isLead ? Color.accentColor.opacity(0.85) : .secondary)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                isLead ? Color.accentColor.opacity(0.14) : Color(.secondarySystemFill),
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                            .foregroundStyle(isLead ? Color.accentColor : .primary)
-                            .lineLimit(1)
-                        }
-                        if extraCount > 0 {
-                            Text("+\(extraCount)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                if let others = entry.secondaryCandidatePreview {
+                    Text(others)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+    }
+
+    private struct PreferenceDetailSheet: View {
+        let entry: Entry
+        let onForget: () -> Void
+
+        @Environment(\.dismiss) private var dismiss
+
+        var body: some View {
+            NavigationStack {
+                List {
+                    Section("Key Sequence") {
+                        LabeledContent("9-Key Digits", value: entry.key)
+                        if let reading = entry.displayReading {
+                            LabeledContent("Preferred Pinyin", value: reading)
                         }
                     }
-                    .fixedSize()
+
+                    if !entry.preference.candidates.isEmpty {
+                        Section("Learned Order") {
+                            ForEach(Array(entry.preference.candidates.enumerated()), id: \.offset) { index, choice in
+                                HStack {
+                                    Text(choice.text)
+                                        .font(.body.weight(index == 0 ? .semibold : .regular))
+                                    if !choice.reading.isEmpty {
+                                        Text(Entry.format(reading: choice.reading))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if choice.count > 1 {
+                                        Text("Picked \(choice.count)×")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Section {
+                        Button("Forget This Combination", role: .destructive) {
+                            onForget()
+                        }
+                    }
+                }
+                .navigationTitle(entry.primaryTitle)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
                 }
             }
         }

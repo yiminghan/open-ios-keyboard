@@ -59,24 +59,24 @@ private struct Typist {
     }
 }
 
-@Test func doesNotAutoCapitalizeByDefault() {
+@Test func autoCapitalizesSentencesByDefault() {
     let autocapitalization = KeyboardSettings().autocapitalization(forField: .sentences)
-    #expect(autocapitalization == .none)
+    #expect(autocapitalization == .sentences)
     var engine = LatinInputMethod(layout: .englishQWERTY)
     engine.traits.autocapitalization = autocapitalization
     engine.contextDidChange("")
-    #expect(engine.shift == .off)
+    #expect(engine.shift == .on)
 
     var typist = Typist(autocapitalization: autocapitalization)
     typist.type("hi. there")
     typist.press(.return)
     typist.type("again")
-    #expect(typist.text == "hi. there\nagain")
+    #expect(typist.text == "Hi. There\nAgain")
     #expect(typist.engine.shift == .off)
 }
 
 @Test func manualShiftStillCapitalizesWhenAutoCapitalizationIsOff() {
-    let autocapitalization = KeyboardSettings().autocapitalization(forField: .sentences)
+    let autocapitalization = KeyboardSettings(autoCapitalize: false).autocapitalization(forField: .sentences)
     var typist = Typist(autocapitalization: autocapitalization)
     typist.type("hi. there")
     typist.press(.return)

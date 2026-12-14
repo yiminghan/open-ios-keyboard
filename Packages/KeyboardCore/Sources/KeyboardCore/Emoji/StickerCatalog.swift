@@ -85,7 +85,7 @@ public struct StickerStore: Sendable {
     }
 
     public static func shared(
-        appGroupIdentifier: String = KeyboardSettings.defaultAppGroupIdentifier
+        appGroupIdentifier: String = KeyboardSettings.appGroupIdentifier(forBundleIdentifier: Bundle.main.bundleIdentifier)
     ) -> StickerStore {
         let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
         return StickerStore(directoryURL: base?.appendingPathComponent(stickersFolderName, isDirectory: true))
