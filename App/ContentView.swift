@@ -11,6 +11,8 @@ struct ContentView: View {
     private var autoCapitalize = KeyboardSettings.defaultAutoCapitalize
     @AppStorage(KeyboardSettings.Key.skipAllAutoCapitalization, store: sharedDefaults)
     private var skipAllAutoCapitalization = false
+    @AppStorage(KeyboardSettings.Key.predictiveText, store: sharedDefaults)
+    private var predictiveText = KeyboardSettings.defaultPredictiveText
     @AppStorage(KeyboardSettings.Key.keySound, store: sharedDefaults)
     private var keySoundRawValue = KeyboardSettings.defaultKeySound.rawValue
     @AppStorage(KeyboardSettings.Key.keySoundVolume, store: sharedDefaults)
@@ -122,6 +124,10 @@ struct ContentView: View {
                         Label("Auto-Capitalization", systemImage: "textformat")
                     }
 
+                    Toggle(isOn: $predictiveText) {
+                        Label("Predictive Text", systemImage: "text.bubble")
+                    }
+
                     NavigationLink {
                         EnglishWordListView()
                     } label: {
@@ -155,6 +161,7 @@ struct ContentView: View {
             }
             .onChange(of: autoCapitalize) { notifySettingsChanged() }
             .onChange(of: skipAllAutoCapitalization) { notifySettingsChanged() }
+            .onChange(of: predictiveText) { notifySettingsChanged() }
             .onChange(of: keySoundRawValue) { notifySettingsChanged() }
             .onChange(of: keySoundVolume) { notifySettingsChanged() }
             .onChange(of: mechanicalKeycaps) { notifySettingsChanged() }

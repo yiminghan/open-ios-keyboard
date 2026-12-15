@@ -135,6 +135,7 @@ EMBEDDED_BUNDLE="$APP_PATH/PlugIns/Keyboard.appex/KeyboardCore_KeyboardCore.bund
 REQUIRED_FILES=(
   "pinyin.dict"
   "en.txt"
+  "en_lm.bin"
   "Emoji/catalog.json"
   "Emoji/keywords-en.json"
   "Emoji/keywords-zh-Hans.json"
@@ -200,7 +201,8 @@ for rel in "${REQUIRED_DIRS[@]}"; do
 done
 
 DICT_SIZE="$(ls -lh "$EMBEDDED_BUNDLE/pinyin.dict" | awk '{print $5}')"
-echo "Verified Keyboard.appex bundle includes pinyin.dict ($DICT_SIZE), en.txt, Emoji data, and KeySounds"
+LM_SIZE="$(ls -lh "$EMBEDDED_BUNDLE/en_lm.bin" | awk '{print $5}')"
+echo "Verified Keyboard.appex bundle includes pinyin.dict ($DICT_SIZE), en_lm.bin ($LM_SIZE), en.txt, Emoji data, and KeySounds"
 
 echo "Installing $APP_PATH onto $DEVICE_NAME ($UDID)..."
 xcrun devicectl device install app --device "$UDID" "$APP_PATH"

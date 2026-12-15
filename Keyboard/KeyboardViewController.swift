@@ -772,7 +772,12 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private var currentAllowsAutocorrection: Bool {
-        textDocumentProxy.autocorrectionType != .no
+        guard textDocumentProxy.isSecureTextEntry != true else { return false }
+        if let contentType = textDocumentProxy.textContentType,
+           contentType == .password || contentType == .newPassword {
+            return false
+        }
+        return textDocumentProxy.autocorrectionType != .no
             && textDocumentProxy.keyboardType != .URL
             && textDocumentProxy.keyboardType != .emailAddress
     }
@@ -867,7 +872,8 @@ final class KeyboardViewController: UIInputViewController {
             autocapitalization: settings.autocapitalization(forField: fieldAutocapitalization),
             returnKeyType: (textDocumentProxy.returnKeyType ?? .default).core,
             needsGlobeKey: needsInputModeSwitchKey,
-            allowsAutocorrection: allowsAutocorrection
+            allowsAutocorrection: allowsAutocorrection,
+            showsNextWordPredictions: allowsAutocorrection && settings.predictiveText
         )
         if session.traits != traits {
             session.traits = traits

@@ -34,3 +34,12 @@ Emoji catalog and multilingual keyword annotations:
   Copyright (c) Unicode, Inc. Licensed under the Unicode License v3
   (https://www.unicode.org/license.txt). Built by
   Tools/emoji/build_emoji_data.py.
+
+English contextual language model (en_lm.bin):
+
+- N-gram statistics derived from the Leipzig Corpora Collection
+  (eng_web_2014_1M, eng_web_2012_1M; https://wortschatz.uni-leipzig.de,
+  licensed under CC BY 4.0), Tatoeba English sentences (https://tatoeba.org,
+  licensed under CC BY 2.0 FR), and OPUS OpenSubtitles 2018
+  (https://opus.nlpl.eu/OpenSubtitles.php, derived from
+  https://www.opensubtitles.org/). Built by Tools/english/build_ngram_lm.py.

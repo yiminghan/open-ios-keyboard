@@ -6,6 +6,7 @@ import Testing
     let settings = KeyboardSettings()
     #expect(settings.autoCapitalize)
     #expect(!settings.skipAllAutoCapitalization)
+    #expect(settings.predictiveText)
     #expect(settings.allowsAutoShift)
     #expect(settings.allowsWordAutoCapitalization)
     #expect(settings.keyboardAlignment == .full)
@@ -55,6 +56,7 @@ import Testing
     let updated = KeyboardSettings(
         autoCapitalize: false,
         skipAllAutoCapitalization: true,
+        predictiveText: false,
         keyboardAlignment: .right,
         keySound: .creamy,
         keySoundVolume: 0.25,
