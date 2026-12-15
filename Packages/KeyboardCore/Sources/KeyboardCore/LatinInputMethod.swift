@@ -28,7 +28,10 @@ public struct LatinInputMethod: InputMethod, Sendable {
         didSet {
             // Recompute shift on the next context update even if the host text stays the same.
             if traits.autocapitalization != oldValue.autocapitalization { lastSyncedContext = nil }
-            if traits.allowsAutocorrection != oldValue.allowsAutocorrection { refreshSuggestions() }
+            if traits.allowsAutocorrection != oldValue.allowsAutocorrection
+                || traits.showsNextWordPredictions != oldValue.showsNextWordPredictions {
+                refreshSuggestions()
+            }
         }
     }
     private var _autocomplete: Autocomplete?
@@ -114,10 +117,13 @@ public struct LatinInputMethod: InputMethod, Sendable {
         case .keepTypedWord:
             edits = keepTypedWord(contextBefore: context.textBefore)
         case .contextChanged:
+            let previousShift = shift
             contextDidChange(context.textBefore)
-            // Host notifications also echo edits already reflected in suggestions.
-            guard context.textBefore != contextForSuggestions else { return [] }
-            activeWordTouches = []
+            // Host notifications also echo edits already reflected in suggestions, unless shift changed.
+            guard context.textBefore != contextForSuggestions || shift != previousShift else { return [] }
+            if context.textBefore != contextForSuggestions {
+                activeWordTouches = []
+            }
             edits = []
         case .candidate, .alternative, .endComposition:
             return []
@@ -137,15 +143,43 @@ public struct LatinInputMethod: InputMethod, Sendable {
         let partialWord = Autocomplete.partialWord(in: context)
         let touches = activeWordTouches.count == partialWord.count ? activeWordTouches : []
         let lookup = autocomplete.lookup(for: context, touchPoints: touches)
+        let userWordAction = autocomplete.userWordAction(for: context)
         let autocorrection = isAutocorrectionSuppressed(for: context) ? nil : lookup.autocorrection.map {
             WordSuggestions.Autocorrection(typed: String(partialWord), replacement: $0)
         }
+        let words: [String]
+        if partialWord.isEmpty,
+           userWordAction == nil,
+           traits.showsNextWordPredictions,
+           context.isEmpty || context.last?.isWhitespace == true {
+            words = autocomplete.nextWordPredictions(for: context, limit: 3).map {
+                formatNextWordPrediction($0, preservesListedCapitals: autocomplete.autoCapitalizesWords)
+            }
+        } else {
+            words = lookup.suggestions
+        }
         suggestions = WordSuggestions(
-            words: lookup.suggestions,
+            words: words,
             autocorrection: autocorrection,
-            userWordAction: autocomplete.userWordAction(for: context)
+            userWordAction: userWordAction
         )
         characterWeights = autocomplete.nextCharacterWeights(for: context, touchPoints: touches)
+    }
+
+    private func formatNextWordPrediction(_ word: String, preservesListedCapitals: Bool) -> String {
+        switch shift {
+        case .locked:
+            return word.uppercased()
+        case .on:
+            // Preserve mixed-case brand words ("iPhone") when word auto-capitalization is active.
+            if preservesListedCapitals, word.first?.isLowercase == true, word.contains(where: \.isUppercase) {
+                return word
+            }
+            let tail = preservesListedCapitals ? Substring(word.dropFirst()) : Substring(word.dropFirst().lowercased())
+            return word.prefix(1).uppercased() + tail
+        case .off:
+            return preservesListedCapitals ? word : word.lowercased()
+        }
     }
 
     private func commitAutocorrection(

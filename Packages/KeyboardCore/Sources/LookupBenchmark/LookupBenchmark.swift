@@ -12,10 +12,22 @@ enum LookupBenchmark {
         #endif
 
         let clock = ContinuousClock()
+        if let lmURL = EnglishLanguageModel.bundledURL {
+            var lm: EnglishLanguageModel?
+            let lmLoad = clock.measure { lm = try? EnglishLanguageModel(contentsOf: lmURL) }
+            if let lm {
+                let lmMB = Double(lm.byteCount) / (1024 * 1024)
+                print("Loading en_lm.bin (mmap): \(format(lmLoad, unit: .milliseconds))")
+                print(String(
+                    format: "Language Model: %.2f MB (%d bigrams, %d trigram contexts, %d trigrams)",
+                    lmMB, lm.bigramCount, lm.trigramContextCount, lm.trigramCount
+                ))
+            }
+        }
         var english = Autocomplete(words: [])
         let loading = clock.measure { english = Autocomplete.english }
         let trieMB = Double(english.trieMemoryFootprintBytes) / (1024 * 1024)
-        print("Loading the English list + Trie, once: \(format(loading, unit: .milliseconds))")
+        print("Loading the English list + Trie + LM, once: \(format(loading, unit: .milliseconds))")
         print(String(format: "Compact Trie: %d nodes, %.2f MB\n", english.trieNodeCount, trieMB))
 
         print(row("", "cases", "median", "95th", "slowest", ""))
@@ -80,6 +92,13 @@ enum LookupBenchmark {
             return lookup.suggestions.count + (lookup.autocorrection == nil ? 0 : 1)
                 + english.nextCharacterWeights(for: word).count
         }
+
+        print("\nContextual language model (next-word prediction & word-start weights)")
+        let wordStartContexts = [""] + passage.indices
+            .filter { passage[$0].isWhitespace }
+            .map { String(passage[...$0]) }
+        report("next-word (passage)", wordStartContexts) { english.nextWordPredictions(for: $0).count }
+        report("word-start weights", wordStartContexts) { english.nextCharacterWeights(for: $0).count }
     }
 
     static let passage = """

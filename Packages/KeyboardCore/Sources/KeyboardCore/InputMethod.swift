@@ -55,19 +55,23 @@ public struct HostTraits: Equatable, Sendable {
     public var inputModeSwitchLabel: String?
     /// Gates corrections, suggestions, and predictive touch weighting, including for URL and email fields.
     public var allowsAutocorrection: Bool
+    /// Gates next-word predictions when the cursor is at word start (empty partial word).
+    public var showsNextWordPredictions: Bool
 
     public init(
         autocapitalization: Autocapitalization = .sentences,
         returnKeyType: ReturnKeyType = .default,
         needsGlobeKey: Bool = false,
         inputModeSwitchLabel: String? = nil,
-        allowsAutocorrection: Bool = true
+        allowsAutocorrection: Bool = true,
+        showsNextWordPredictions: Bool = true
     ) {
         self.autocapitalization = autocapitalization
         self.returnKeyType = returnKeyType
         self.needsGlobeKey = needsGlobeKey
         self.inputModeSwitchLabel = inputModeSwitchLabel
         self.allowsAutocorrection = allowsAutocorrection
+        self.showsNextWordPredictions = showsNextWordPredictions
     }
 
     /// One globe key switches both input modes and keyboards.

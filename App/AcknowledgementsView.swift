@@ -42,5 +42,10 @@ struct AcknowledgementsView: View {
                 with: "",
                 options: .regularExpression
             )
+            .replacingOccurrences(
+                of: #" Built by Tools/english/build_ngram_lm\.py\."#,
+                with: "",
+                options: .regularExpression
+            )
     }()
 }
