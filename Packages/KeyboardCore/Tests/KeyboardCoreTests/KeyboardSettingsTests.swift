@@ -7,6 +7,7 @@ import Testing
     #expect(settings.autoCapitalize)
     #expect(!settings.skipAllAutoCapitalization)
     #expect(settings.predictiveText)
+    #expect(settings.personalizedLearning)
     #expect(settings.allowsAutoShift)
     #expect(settings.allowsWordAutoCapitalization)
     #expect(settings.keyboardAlignment == .full)
@@ -57,6 +58,7 @@ import Testing
         autoCapitalize: false,
         skipAllAutoCapitalization: true,
         predictiveText: false,
+        personalizedLearning: false,
         keyboardAlignment: .right,
         keySound: .creamy,
         keySoundVolume: 0.25,

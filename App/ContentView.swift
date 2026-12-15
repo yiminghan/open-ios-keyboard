@@ -135,6 +135,12 @@ struct ContentView: View {
                     }
 
                     NavigationLink {
+                        EnglishLearningView()
+                    } label: {
+                        Label("English Typing Learning", systemImage: "sparkles")
+                    }
+
+                    NavigationLink {
                         ChinesePreferencesView()
                     } label: {
                         Label("Chinese 9-Key Learning", systemImage: "character.book.closed")

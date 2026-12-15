@@ -97,6 +97,37 @@ public struct LeftContext: Equatable, Sendable {
         extract(in: contextBefore, before: contextBefore.endIndex, bosID: bosID, lookupWordID: lookupWordID)
     }
 
+    public enum PreviousContextToken: Equatable, Sendable {
+        case sentenceStart
+        case clauseStart
+        case word(String)
+        case none
+    }
+
+    /// Extracts the immediate preceding normalized context token in O(1) without splitting the full string.
+    public static func extractPreviousToken(in text: String, before endIndex: String.Index) -> PreviousContextToken {
+        var cursor = endIndex
+        while cursor > text.startIndex {
+            let prev = text.index(before: cursor)
+            if openingPunctuation.contains(text[prev]) {
+                cursor = prev
+            } else {
+                break
+            }
+        }
+        switch readPreviousStep(in: text, before: cursor) {
+        case .sentenceStart:
+            return .sentenceStart
+        case .clauseStart:
+            return .clauseStart
+        case .nonWord:
+            return .none
+        case .token(let token, _):
+            let normalized = Autocomplete.normalizedUserWordKey(String(token))
+            return normalized.isEmpty ? .none : .word(normalized)
+        }
+    }
+
     private static func readPreviousStep(in text: String, before startCursor: String.Index) -> BackwardStep {
         var cursor = startCursor
         var sawNewline = false

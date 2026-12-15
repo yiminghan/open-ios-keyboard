@@ -54,6 +54,32 @@ final class KeyboardViewController: UIInputViewController {
             )
         }
     )
+    private lazy var englishUserLanguageModelStore = EnglishUserLanguageModelStore(
+        sharedDefaults: sharedDefaults,
+        localDefaults: Self.localDefaults,
+        onDidPersist: {
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(EnglishUserLanguageModelStore.didChangeNotificationName as CFString),
+                nil,
+                nil,
+                true
+            )
+        }
+    )
+    private lazy var spatialOffsetStore = SpatialOffsetStore(
+        sharedDefaults: sharedDefaults,
+        localDefaults: Self.localDefaults,
+        onDidPersist: {
+            CFNotificationCenterPostNotification(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(SpatialOffsetStore.didChangeNotificationName as CFString),
+                nil,
+                nil,
+                true
+            )
+        }
+    )
     private var emojiCatalog: EmojiCatalog?
     private var emojiPresentation: EmojiPresentation = .hidden
     private var searchSession: KeyboardSession?
@@ -332,6 +358,8 @@ final class KeyboardViewController: UIInputViewController {
             emojiSearchBar.isHidden = true
         }
         apply(session.endComposition(contextBefore: contextBefore))
+        englishUserLanguageModelStore.flush()
+        spatialOffsetStore.flush()
     }
 
     override func viewWillLayoutSubviews() {
@@ -676,6 +704,8 @@ final class KeyboardViewController: UIInputViewController {
             guard let self else { return }
             autocomplete.userWords = englishUserWordsStore.allWords
             autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
+            autocomplete.userLanguageModel = settings.personalizedLearning ? englishUserLanguageModelStore : nil
+            autocomplete.spatialOffsets = settings.personalizedLearning ? spatialOffsetStore : nil
             setAutocomplete(autocomplete)
             render()
         }
@@ -748,9 +778,22 @@ final class KeyboardViewController: UIInputViewController {
         }
         pinyinPreferencesStore.syncFromShared()
         let userWordsSynced = englishUserWordsStore.syncFromShared()
+        let userLMSynced = englishUserLanguageModelStore.syncFromShared()
+        let spatialSynced = spatialOffsetStore.syncFromShared()
+        let desiredUserLM: EnglishUserLanguageModelStore? = settings.personalizedLearning
+            ? englishUserLanguageModelStore : nil
+        let desiredSpatialOffsets: SpatialOffsetStore? = settings.personalizedLearning
+            ? spatialOffsetStore : nil
         if var autocomplete,
-           autocomplete.autoCapitalizesWords != settings.allowsWordAutoCapitalization || userWordsSynced {
+           autocomplete.autoCapitalizesWords != settings.allowsWordAutoCapitalization
+            || userWordsSynced
+            || userLMSynced
+            || spatialSynced
+            || (autocomplete.userLanguageModel != nil) != (desiredUserLM != nil)
+            || (autocomplete.spatialOffsets != nil) != (desiredSpatialOffsets != nil) {
             autocomplete.autoCapitalizesWords = settings.allowsWordAutoCapitalization
+            autocomplete.userLanguageModel = desiredUserLM
+            autocomplete.spatialOffsets = desiredSpatialOffsets
             if userWordsSynced {
                 autocomplete.userWords = englishUserWordsStore.allWords
             }
@@ -868,12 +911,19 @@ final class KeyboardViewController: UIInputViewController {
         default: .sentences
         }
         let allowsAutocorrection = currentAllowsAutocorrection
+        let activeAlignment = KeyboardGeometry.oneHandedLayout(
+            alignment: keyboardAlignment,
+            inWidth: view.bounds.width,
+            foldedWidth: foldedWidth
+        ).activeAlignment
         let traits = HostTraits(
             autocapitalization: settings.autocapitalization(forField: fieldAutocapitalization),
             returnKeyType: (textDocumentProxy.returnKeyType ?? .default).core,
             needsGlobeKey: needsInputModeSwitchKey,
             allowsAutocorrection: allowsAutocorrection,
-            showsNextWordPredictions: allowsAutocorrection && settings.predictiveText
+            showsNextWordPredictions: allowsAutocorrection && settings.predictiveText,
+            allowsPersonalizedLearning: allowsAutocorrection && settings.personalizedLearning,
+            keyboardAlignment: activeAlignment
         )
         if session.traits != traits {
             session.traits = traits
