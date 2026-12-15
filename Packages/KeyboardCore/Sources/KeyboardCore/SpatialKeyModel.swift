@@ -134,22 +134,50 @@ enum SpatialKeyModel {
 
     /// Pure 2D Gaussian negative log-likelihood (up to additive constant) of `touch` given `letterIndex`.
     @inline(__always)
-    static func gaussianNLL(touch: TouchPoint, letterIndex: Int) -> Double {
-        let center = letterCenters[letterIndex]
+    static func gaussianNLL(
+        touch: TouchPoint,
+        letterIndex: Int,
+        offsets: SpatialKeyOffsets = .zero
+    ) -> Double {
+        let base = letterCenters[letterIndex]
+        let centerX: Double
+        let centerY: Double
+        if offsets.isZero {
+            centerX = base.x
+            centerY = base.y
+        } else {
+            let off = offsets.offset(forLetterIndex: letterIndex)
+            centerX = base.x + off.dx
+            centerY = base.y + off.dy
+        }
         let (invX, invY) = inverseTwoSigmaSquared(forAspectRatio: touch.keyAspectRatio)
-        let dx = touch.x - center.x
-        let dy = touch.y - center.y
+        let dx = touch.x - centerX
+        let dy = touch.y - centerY
         return dx * dx * invX + dy * dy * invY
     }
 
     /// Normalized Mahalanobis-scaled Euclidean distance from `touch` to `letterIndex` (in isotropic key units).
     @inline(__always)
-    static func normalizedDistance(touch: TouchPoint, letterIndex: Int) -> Double {
-        let center = letterCenters[letterIndex]
+    static func normalizedDistance(
+        touch: TouchPoint,
+        letterIndex: Int,
+        offsets: SpatialKeyOffsets = .zero
+    ) -> Double {
+        let base = letterCenters[letterIndex]
+        let centerX: Double
+        let centerY: Double
+        if offsets.isZero {
+            centerX = base.x
+            centerY = base.y
+        } else {
+            let off = offsets.offset(forLetterIndex: letterIndex)
+            centerX = base.x + off.dx
+            centerY = base.y + off.dy
+        }
         let clamped = min(max(touch.keyAspectRatio.isFinite ? touch.keyAspectRatio : 1.0, 0.45), 2.0)
         let scale = pow(clamped, 0.25)
-        let dx = (touch.x - center.x) / scale
-        let dy = (touch.y - center.y) * scale
+        let dx = (touch.x - centerX) / scale
+        let dy = (touch.y - centerY) * scale
         return hypot(dx, dy)
     }
 
@@ -169,12 +197,13 @@ enum SpatialKeyModel {
         /// Whether any position has a real (non-nil) touch point.
         let hasTouchPoints: Bool
 
-        init(typed: [UInt8], touches: [TouchPoint?]) {
+        init(typed: [UInt8], touches: [TouchPoint?], offsets: SpatialKeyOffsets = .zero) {
             let count = typed.count
             self.length = count
             var beam = [Double](repeating: wrongLetterMax, count: count * letterCount)
             var pure = [Double](repeating: 0, count: count * letterCount)
             var anyTouch = false
+            let useOffsets = !offsets.isZero
 
             for pos in 0..<count {
                 let rowOffset = pos * letterCount
@@ -186,13 +215,25 @@ enum SpatialKeyModel {
                     anyTouch = true
                     let (invX, invY) = SpatialKeyModel.inverseTwoSigmaSquared(forAspectRatio: touch.keyAspectRatio)
                     var minNLL = Double.infinity
-                    for c in 0..<letterCount {
-                        let center = letterCenters[c]
-                        let dx = touch.x - center.x
-                        let dy = touch.y - center.y
-                        let nll = dx * dx * invX + dy * dy * invY
-                        pure[rowOffset + c] = nll
-                        if nll < minNLL { minNLL = nll }
+                    if useOffsets {
+                        for c in 0..<letterCount {
+                            let base = letterCenters[c]
+                            let off = offsets.offset(forLetterIndex: c)
+                            let dx = touch.x - (base.x + off.dx)
+                            let dy = touch.y - (base.y + off.dy)
+                            let nll = dx * dx * invX + dy * dy * invY
+                            pure[rowOffset + c] = nll
+                            if nll < minNLL { minNLL = nll }
+                        }
+                    } else {
+                        for c in 0..<letterCount {
+                            let center = letterCenters[c]
+                            let dx = touch.x - center.x
+                            let dy = touch.y - center.y
+                            let nll = dx * dx * invX + dy * dy * invY
+                            pure[rowOffset + c] = nll
+                            if nll < minNLL { minNLL = nll }
+                        }
                     }
                     let typedIsVowel = vowelFlags[typedIdx]
                     for c in 0..<letterCount {

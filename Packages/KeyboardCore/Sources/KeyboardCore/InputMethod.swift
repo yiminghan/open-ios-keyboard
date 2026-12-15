@@ -57,6 +57,10 @@ public struct HostTraits: Equatable, Sendable {
     public var allowsAutocorrection: Bool
     /// Gates next-word predictions when the cursor is at word start (empty partial word).
     public var showsNextWordPredictions: Bool
+    /// Gates online recording of personal phrase frequencies and touch-offset calibration.
+    public var allowsPersonalizedLearning: Bool
+    /// Active keyboard horizontal alignment used to isolate one-handed vs. full-width spatial calibration.
+    public var keyboardAlignment: KeyboardAlignment
 
     public init(
         autocapitalization: Autocapitalization = .sentences,
@@ -64,7 +68,9 @@ public struct HostTraits: Equatable, Sendable {
         needsGlobeKey: Bool = false,
         inputModeSwitchLabel: String? = nil,
         allowsAutocorrection: Bool = true,
-        showsNextWordPredictions: Bool = true
+        showsNextWordPredictions: Bool = true,
+        allowsPersonalizedLearning: Bool = true,
+        keyboardAlignment: KeyboardAlignment = .full
     ) {
         self.autocapitalization = autocapitalization
         self.returnKeyType = returnKeyType
@@ -72,6 +78,8 @@ public struct HostTraits: Equatable, Sendable {
         self.inputModeSwitchLabel = inputModeSwitchLabel
         self.allowsAutocorrection = allowsAutocorrection
         self.showsNextWordPredictions = showsNextWordPredictions
+        self.allowsPersonalizedLearning = allowsPersonalizedLearning
+        self.keyboardAlignment = keyboardAlignment
     }
 
     /// One globe key switches both input modes and keyboards.

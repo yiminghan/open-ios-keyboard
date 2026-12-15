@@ -99,6 +99,38 @@ enum LookupBenchmark {
             .map { String(passage[...$0]) }
         report("next-word (passage)", wordStartContexts) { english.nextWordPredictions(for: $0).count }
         report("word-start weights", wordStartContexts) { english.nextCharacterWeights(for: $0).count }
+
+        print("\nOnline adaptation (active user LM + personal spatial offsets)")
+        let userLM = EnglishUserLanguageModelStore()
+        let spatialOffsets = SpatialOffsetStore()
+        let passageWords = passage.split { !$0.isLetter && $0 != "'" }.map(String.init)
+        var prevKey: String? = EnglishUserLanguageModelStore.sentenceStartKey
+        for word in passageWords {
+            userLM.recordWord(word, after: prevKey)
+            prevKey = word
+            let touches: [TouchPoint?] = word.map { ch in
+                guard let center = Autocomplete.keyCenter(for: ch) else { return nil }
+                return TouchPoint(x: center.x + 0.14, y: center.y - 0.05, keyAspectRatio: 1.35)
+            }
+            spatialOffsets.recordWord(word, touches: touches, alignment: .full)
+        }
+        var adapted = english
+        adapted.userWords = ["Alice", "OpenKeyboard"]
+        adapted.userLanguageModel = userLM
+        adapted.spatialOffsets = spatialOffsets
+        for _ in 0..<5 {
+            userLM.recordWord("alice", displayForm: "Alice", after: "hey")
+        }
+        report("adapted full lookup", passage.indices.map { String(passage[...$0]) }) {
+            allKeyPressLookups(adapted, $0)
+        }
+        reportSpatial("adapted spatial lookup", spatialMistypedCases) { word, touches in
+            let lookup = adapted.lookup(for: word, touchPoints: touches)
+            return lookup.suggestions.count + (lookup.autocorrection == nil ? 0 : 1)
+                + adapted.nextCharacterWeights(for: word, touchPoints: touches).count
+        }
+        report("adapted next-word", wordStartContexts) { adapted.nextWordPredictions(for: $0).count }
+        report("adapted word-start", wordStartContexts) { adapted.nextCharacterWeights(for: $0).count }
     }
 
     static let passage = """

@@ -28,8 +28,12 @@ public struct LatinInputMethod: InputMethod, Sendable {
         didSet {
             // Recompute shift on the next context update even if the host text stays the same.
             if traits.autocapitalization != oldValue.autocapitalization { lastSyncedContext = nil }
+            if !traits.allowsAutocorrection || !traits.allowsPersonalizedLearning {
+                pendingObservation = nil
+            }
             if traits.allowsAutocorrection != oldValue.allowsAutocorrection
-                || traits.showsNextWordPredictions != oldValue.showsNextWordPredictions {
+                || traits.showsNextWordPredictions != oldValue.showsNextWordPredictions
+                || traits.keyboardAlignment != oldValue.keyboardAlignment {
                 refreshSuggestions()
             }
         }
@@ -52,6 +56,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
     private var undoableCorrection: UndoableCorrection?
     private var wordRestoredByUndo: String?
     private var tentativelySavedUndoWord: String?
+    private var pendingObservation: PendingCommittedObservation?
     private var contextForSuggestions = ""
     internal private(set) var activeWordTouches: [TouchPoint?] = []
     private var suggestions: WordSuggestions?
@@ -60,6 +65,18 @@ public struct LatinInputMethod: InputMethod, Sendable {
     private struct UndoableCorrection: Sendable {
         var typedWord: String
         var correctedWordWithTerminator: String
+    }
+
+    private struct PendingCommittedObservation: Equatable, Sendable {
+        var previousContextKey: String?
+        var committedText: String
+        var alignedTouches: [TouchPoint?]
+        var alignment: KeyboardAlignment
+        var expectedContextAfterCommit: String
+    }
+
+    private var canRecordPersonalizedLearning: Bool {
+        traits.allowsAutocorrection && traits.allowsPersonalizedLearning && autocomplete != nil
     }
 
     public init(layout: LatinLayout) {
@@ -125,7 +142,11 @@ public struct LatinInputMethod: InputMethod, Sendable {
                 activeWordTouches = []
             }
             edits = []
-        case .candidate, .alternative, .endComposition:
+        case .endComposition:
+            flushPendingObservation()
+            autocomplete?.flushOnlineStores()
+            return []
+        case .candidate, .alternative:
             return []
         }
         contextForSuggestions = edits.applied(to: context.textBefore)
@@ -142,7 +163,8 @@ public struct LatinInputMethod: InputMethod, Sendable {
         let context = contextForSuggestions
         let partialWord = Autocomplete.partialWord(in: context)
         let touches = activeWordTouches.count == partialWord.count ? activeWordTouches : []
-        let lookup = autocomplete.lookup(for: context, touchPoints: touches)
+        let alignment = traits.keyboardAlignment
+        let lookup = autocomplete.lookup(for: context, touchPoints: touches, alignment: alignment)
         let userWordAction = autocomplete.userWordAction(for: context)
         let autocorrection = isAutocorrectionSuppressed(for: context) ? nil : lookup.autocorrection.map {
             WordSuggestions.Autocorrection(typed: String(partialWord), replacement: $0)
@@ -163,7 +185,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
             autocorrection: autocorrection,
             userWordAction: userWordAction
         )
-        characterWeights = autocomplete.nextCharacterWeights(for: context, touchPoints: touches)
+        characterWeights = autocomplete.nextCharacterWeights(for: context, touchPoints: touches, alignment: alignment)
     }
 
     private func formatNextWordPrediction(_ word: String, preservesListedCapitals: Bool) -> String {
@@ -195,7 +217,12 @@ public struct LatinInputMethod: InputMethod, Sendable {
               contextBefore == contextForSuggestions,
               !isAutocorrectionSuppressed(for: contextBefore)
         else { return nil }
-        return autocomplete.autocorrection(for: contextBefore, isWordComplete: true, touchPoints: touchPoints)
+        return autocomplete.autocorrection(
+            for: contextBefore,
+            isWordComplete: true,
+            touchPoints: touchPoints,
+            alignment: traits.keyboardAlignment
+        )
     }
 
     private func isWordFinishingKey(_ key: KeyAction) -> Bool {
@@ -248,13 +275,27 @@ public struct LatinInputMethod: InputMethod, Sendable {
         lastPress = (key, time)
         let wasOnLettersPage = page == .letters
         let oldPartialWord = Autocomplete.partialWord(in: contextBefore)
+        let touchesBeforeEdit = activeWordTouches.count == oldPartialWord.count ? activeWordTouches : []
         var didUndoCorrection = false
+        var stagedCandidate: (prevKey: String?, committedText: String, alignedTouches: [TouchPoint?])?
+
+        switch key {
+        case .backspace:
+            // Backspacing immediately after a commit (whether undoing an autocorrection or editing
+            // back into the word) discards the staged observation so reverted words are never learned.
+            pendingObservation = nil
+        case .character, .space, .return:
+            flushPendingObservation()
+        case .shift, .page, .globe, .emoji, .custom:
+            break
+        }
 
         var edits: [TextEdit] = []
         var correction: UndoableCorrection?
         // UIKit requires a standalone "\n" insert to submit single-line fields.
         func finishWord(with text: String, insertsTerminatorSeparately: Bool = false) {
             let typed = Autocomplete.partialWord(in: contextBefore)
+            let committedText: String
             if let autocorrection, !typed.isEmpty, autocorrection != typed,
                !isAutocorrectionSuppressed(for: contextBefore) {
                 let appliedCorrection = UndoableCorrection(
@@ -267,8 +308,16 @@ public struct LatinInputMethod: InputMethod, Sendable {
                     edits = Self.minimalEditsReplacingSuffix(typed, with: appliedCorrection.correctedWordWithTerminator)
                 }
                 correction = appliedCorrection
+                committedText = autocorrection
             } else {
                 edits = [.insert(text)]
+                committedText = String(typed)
+            }
+            if canRecordPersonalizedLearning,
+               !typed.isEmpty,
+               Autocomplete.isStandaloneWord(typed, in: contextBefore) {
+                let prevKey = Self.previousUserContextKey(in: contextBefore, before: typed.startIndex)
+                stagedCandidate = (prevKey, committedText, touchesBeforeEdit)
             }
         }
 
@@ -346,6 +395,15 @@ public struct LatinInputMethod: InputMethod, Sendable {
             )
             didEdit(edits, after: contextBefore)
             undoableCorrection = correction
+            if let stagedCandidate {
+                pendingObservation = PendingCommittedObservation(
+                    previousContextKey: stagedCandidate.prevKey,
+                    committedText: stagedCandidate.committedText,
+                    alignedTouches: stagedCandidate.alignedTouches,
+                    alignment: traits.keyboardAlignment,
+                    expectedContextAfterCommit: newContext
+                )
+            }
         }
         return edits
     }
@@ -383,17 +441,43 @@ public struct LatinInputMethod: InputMethod, Sendable {
     }
 
     public mutating func accept(suggestion: String, contextBefore: String) -> [TextEdit] {
+        flushPendingObservation()
         rollbackTentativelySavedUndoWord()
+        let typed = Autocomplete.partialWord(in: contextBefore)
+        let touchesBeforeEdit = activeWordTouches.count == typed.count ? activeWordTouches : []
+        let prevIndex = typed.isEmpty ? contextBefore.endIndex : typed.startIndex
+        let canStage = canRecordPersonalizedLearning
+            && !suggestion.isEmpty
+            && (typed.isEmpty || Autocomplete.isStandaloneWord(typed, in: contextBefore))
+        let prevKey = canStage ? Self.previousUserContextKey(in: contextBefore, before: prevIndex) : nil
+
         activeWordTouches = []
-        let edits = Self.minimalEditsReplacingSuffix(Autocomplete.partialWord(in: contextBefore), with: suggestion + " ")
+        let edits = Self.minimalEditsReplacingSuffix(typed, with: suggestion + " ")
         lastPress = nil
         didEdit(edits, after: contextBefore)
         hasAutoInsertedTrailingSpace = true
+        if canStage {
+            pendingObservation = PendingCommittedObservation(
+                previousContextKey: prevKey,
+                committedText: suggestion,
+                alignedTouches: touchesBeforeEdit,
+                alignment: traits.keyboardAlignment,
+                expectedContextAfterCommit: edits.applied(to: contextBefore)
+            )
+        }
         return edits
     }
 
     public mutating func keepTypedWord(contextBefore: String) -> [TextEdit] {
-        let typed = String(Autocomplete.partialWord(in: contextBefore))
+        flushPendingObservation()
+        let typedSubstring = Autocomplete.partialWord(in: contextBefore)
+        let typed = String(typedSubstring)
+        let touchesBeforeEdit = activeWordTouches.count == typedSubstring.count ? activeWordTouches : []
+        let canStage = canRecordPersonalizedLearning
+            && !typedSubstring.isEmpty
+            && Autocomplete.isStandaloneWord(typedSubstring, in: contextBefore)
+        let prevKey = canStage ? Self.previousUserContextKey(in: contextBefore, before: typedSubstring.startIndex) : nil
+
         _ = _autocomplete?.addUserWord(typed)
         tentativelySavedUndoWord = nil
         activeWordTouches = []
@@ -401,6 +485,15 @@ public struct LatinInputMethod: InputMethod, Sendable {
         lastPress = nil
         didEdit(edits, after: contextBefore)
         hasAutoInsertedTrailingSpace = true
+        if canStage {
+            pendingObservation = PendingCommittedObservation(
+                previousContextKey: prevKey,
+                committedText: typed,
+                alignedTouches: touchesBeforeEdit,
+                alignment: traits.keyboardAlignment,
+                expectedContextAfterCommit: edits.applied(to: contextBefore)
+            )
+        }
         return edits
     }
 
@@ -411,11 +504,66 @@ public struct LatinInputMethod: InputMethod, Sendable {
     /// Ignores host echoes so a manual shift change survives them.
     public mutating func contextDidChange(_ contextBefore: String) {
         guard contextBefore != lastSyncedContext else { return }
+        if let pending = pendingObservation {
+            let looksLikeExternalBackspace = !contextBefore.isEmpty
+                && pending.expectedContextAfterCommit.hasPrefix(contextBefore)
+                && pending.expectedContextAfterCommit.count - contextBefore.count <= 2
+            if looksLikeExternalBackspace {
+                pendingObservation = nil
+            } else {
+                flushPendingObservation()
+            }
+        }
         lastSyncedContext = contextBefore
         lastPress = nil
         activeWordTouches = []
         resetTransientState(for: contextBefore)
         updateAutomaticShift(for: contextBefore)
+    }
+
+    private mutating func flushPendingObservation() {
+        guard let observation = pendingObservation else { return }
+        pendingObservation = nil
+        guard canRecordPersonalizedLearning, let autocomplete else { return }
+
+        let tokens = observation.committedText.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return }
+
+        if let userLM = autocomplete.userLanguageModel {
+            var prevKey = observation.previousContextKey
+            for token in tokens {
+                if let canonical = autocomplete.canonicalVocabularyForm(for: token) {
+                    let storedDisplay: String? = canonical.displayForm == canonical.key ? nil : canonical.displayForm
+                    userLM.recordWord(canonical.key, displayForm: storedDisplay, after: prevKey)
+                    prevKey = canonical.key
+                } else {
+                    prevKey = nil
+                }
+            }
+        }
+
+        if let spatialOffsets = autocomplete.spatialOffsets,
+           tokens.count == 1,
+           let singleToken = tokens.first,
+           autocomplete.canonicalVocabularyForm(for: singleToken) != nil,
+           observation.alignedTouches.count == singleToken.count {
+            spatialOffsets.recordWord(
+                singleToken,
+                touches: observation.alignedTouches,
+                alignment: observation.alignment
+            )
+        }
+    }
+
+    private static func previousUserContextKey(in text: String, before endIndex: String.Index) -> String? {
+        switch LeftContext.extractPreviousToken(in: text, before: endIndex) {
+        case .sentenceStart:
+            return EnglishUserLanguageModelStore.sentenceStartKey
+        case .word(let word):
+            return word
+        case .clauseStart, .none:
+            return nil
+        }
     }
 
     private mutating func didEdit(_ edits: [TextEdit], after contextBefore: String) {

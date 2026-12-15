@@ -76,6 +76,16 @@ public struct Autocomplete: Sendable {
     private let mainTrie: WordTrie
     private let baseWordStartLetterWeights: LetterWeights
     public let languageModel: EnglishLanguageModel?
+    public var userLanguageModel: EnglishUserLanguageModelStore?
+    public var spatialOffsets: SpatialOffsetStore?
+
+    private struct UserContext {
+        var key: String?
+        var isLexical: Bool
+        var distribution: EnglishUserLanguageModelStore.ContextDistribution
+
+        static let empty = UserContext(key: nil, isLexical: false, distribution: .empty)
+    }
 
     /// Oldest first. Suggested newest first, ahead of the built-in list, and never corrected.
     public var userWords: [String] {
@@ -108,7 +118,9 @@ public struct Autocomplete: Sendable {
         words: [String],
         userWords: [String] = [],
         autoCapitalizesWords: Bool = true,
-        languageModel: EnglishLanguageModel? = nil
+        languageModel: EnglishLanguageModel? = nil,
+        userLanguageModel: EnglishUserLanguageModelStore? = nil,
+        spatialOffsets: SpatialOffsetStore? = nil
     ) {
         let entryList = words.enumerated()
             .map { Entry(key: Self.key(for: $0.element), word: $0.element, rank: $0.offset) }
@@ -131,6 +143,8 @@ public struct Autocomplete: Sendable {
         } else {
             self.languageModel = nil
         }
+        self.userLanguageModel = userLanguageModel
+        self.spatialOffsets = spatialOffsets
 
         let wordInputs = entriesIndex.rawEntries.enumerated().map { index, entry in
             WordTrie.KeyInput(key: entry.key, index: Int32(index), rank: Int32(entry.rank))
@@ -161,16 +175,21 @@ public struct Autocomplete: Sendable {
     public func lookup(
         for contextBefore: String,
         limit: Int = 3,
-        touchPoints: [TouchPoint?] = []
+        touchPoints: [TouchPoint?] = [],
+        alignment: KeyboardAlignment = .full
     ) -> Lookup {
         let typed = Self.partialWord(in: contextBefore)
         guard !typed.isEmpty else { return Lookup(suggestions: [], autocorrection: nil) }
         let leftContext = extractLeftContext(in: contextBefore, before: typed.startIndex)
+        let userContext = extractUserContext(in: contextBefore, before: typed.startIndex)
+        let offsets = resolvedSpatialOffsets(for: touchPoints, alignment: alignment)
         let corrections = corrections(
             for: typed,
             in: contextBefore,
             leftContext: leftContext,
-            touchPoints: touchPoints
+            userContext: userContext,
+            touchPoints: touchPoints,
+            offsets: offsets
         )
         let autocorrection = Self.resolvedAutocorrection(
             from: corrections,
@@ -178,15 +197,11 @@ public struct Autocomplete: Sendable {
             preservesListedCapitals: autoCapitalizesWords
         )
         let suggestions = limit > 0
-            ? Self.buildSuggestions(
+            ? buildSuggestions(
                 for: typed,
                 corrections: corrections,
-                entries: entries,
-                userWords: userWords,
-                userKeys: userKeys,
-                preservesListedCapitals: autoCapitalizesWords,
-                languageModel: languageModel,
                 leftContext: leftContext,
+                userContext: userContext,
                 limit: limit
             )
             : []
@@ -197,27 +212,28 @@ public struct Autocomplete: Sendable {
     public func suggestions(
         for contextBefore: String,
         limit: Int = 3,
-        touchPoints: [TouchPoint?] = []
+        touchPoints: [TouchPoint?] = [],
+        alignment: KeyboardAlignment = .full
     ) -> [String] {
         guard limit > 0 else { return [] }
         let typed = Self.partialWord(in: contextBefore)
         guard !typed.isEmpty else { return [] }
         let leftContext = extractLeftContext(in: contextBefore, before: typed.startIndex)
+        let userContext = extractUserContext(in: contextBefore, before: typed.startIndex)
+        let offsets = resolvedSpatialOffsets(for: touchPoints, alignment: alignment)
         let corrections = corrections(
             for: typed,
             in: contextBefore,
             leftContext: leftContext,
-            touchPoints: touchPoints
+            userContext: userContext,
+            touchPoints: touchPoints,
+            offsets: offsets
         )
-        return Self.buildSuggestions(
+        return buildSuggestions(
             for: typed,
             corrections: corrections,
-            entries: entries,
-            userWords: userWords,
-            userKeys: userKeys,
-            preservesListedCapitals: autoCapitalizesWords,
-            languageModel: languageModel,
             leftContext: leftContext,
+            userContext: userContext,
             limit: limit
         )
     }
@@ -228,39 +244,109 @@ public struct Autocomplete: Sendable {
         for contextBefore: String,
         limit: Int = 3
     ) -> [String] {
-        guard limit > 0, let languageModel else { return [] }
+        guard limit > 0, languageModel != nil || userLanguageModel != nil else { return [] }
         guard Self.partialWord(in: contextBefore).isEmpty else { return [] }
         guard contextBefore.isEmpty || contextBefore.last?.isWhitespace == true else { return [] }
 
-        let context = LeftContext.extract(
-            in: contextBefore,
-            before: contextBefore.endIndex,
-            bosID: languageModel.bosID,
-            lookupWordID: { self.wordID(for: $0) }
-        )
-        let w1: UInt16?
-        let w2: UInt16
-        if let prev = context.w2 {
-            w1 = context.w1
-            w2 = prev
-        } else if context.boundary == .clauseStart {
-            w1 = nil
-            w2 = languageModel.bosID
-        } else {
-            return []
+        let userContext = extractUserContext(in: contextBefore, before: contextBefore.endIndex)
+        let userDist = userContext.distribution
+
+        var staticW1: UInt16?
+        var staticW2: UInt16?
+        var staticExcluded: UInt16?
+        if let languageModel {
+            let context = LeftContext.extract(
+                in: contextBefore,
+                before: contextBefore.endIndex,
+                bosID: languageModel.bosID,
+                lookupWordID: { self.wordID(for: $0) }
+            )
+            if let prev = context.w2 {
+                staticW1 = context.w1
+                staticW2 = prev
+                staticExcluded = prev == languageModel.bosID ? nil : prev
+            } else if context.boundary == .clauseStart {
+                staticW1 = nil
+                staticW2 = languageModel.bosID
+                staticExcluded = nil
+            }
         }
 
-        let excluded: UInt16? = w2 == languageModel.bosID ? nil : w2
-        let followers = languageModel.topFollowers(w1: w1, w2: w2, limit: limit, excluding: excluded)
+        if userDist.beta == 0 {
+            guard let languageModel, let w2 = staticW2 else { return [] }
+            let followers = languageModel.topFollowers(w1: staticW1, w2: w2, limit: limit, excluding: staticExcluded)
+            var predictions: [String] = []
+            predictions.reserveCapacity(followers.count)
+            for follower in followers {
+                let rank = Int(follower.wordID)
+                guard rank < entryIndexByRank.count else { continue }
+                let rawIdx = Int(entryIndexByRank[rank])
+                guard rawIdx >= 0 else { continue }
+                let word = entries.rawEntries[rawIdx].word
+                let formatted = autoCapitalizesWords ? word : word.lowercased()
+                if !predictions.contains(formatted) {
+                    predictions.append(formatted)
+                    if predictions.count == limit { break }
+                }
+            }
+            return predictions
+        }
+
+        let beta = userDist.beta
+        let staticWeight = 1.0 - beta
+        let excludedKey = userContext.isLexical ? userContext.key : nil
+
+        var merged: [(key: String, prob: Double, display: String)] = []
+        merged.reserveCapacity(limit + 16)
+        var seenKeys: Set<String> = []
+        seenKeys.reserveCapacity(limit + 16)
+
+        if let languageModel, let w2 = staticW2 {
+            let staticFetchLimit = max(limit + 12, 16)
+            let staticFollowers = languageModel.topFollowers(
+                w1: staticW1,
+                w2: w2,
+                limit: staticFetchLimit,
+                excluding: staticExcluded
+            )
+            for follower in staticFollowers {
+                let rank = Int(follower.wordID)
+                guard rank < entryIndexByRank.count else { continue }
+                let rawIdx = Int(entryIndexByRank[rank])
+                guard rawIdx >= 0 else { continue }
+                let entry = entries.rawEntries[rawIdx]
+                if entry.key == excludedKey || !seenKeys.insert(entry.key).inserted { continue }
+                let pStatic = pow(10.0, -follower.negLog10Prob)
+                let pUser = userDist.probability(for: entry.key)
+                let pCombined = staticWeight * pStatic + beta * pUser
+                let display = userWord(matching: entry.key) ?? entry.word
+                merged.append((entry.key, pCombined, display))
+            }
+        }
+
+        for follower in userDist.followers {
+            let wordKey = follower.word
+            if wordKey == excludedKey || !seenKeys.insert(wordKey).inserted { continue }
+            guard let display = resolvedCleanVocabularyDisplayForm(forNormalizedKey: wordKey) else { continue }
+            let pStatic: Double
+            if let languageModel, let w2 = staticW2, let wid = wordID(forNormalizedKey: wordKey) {
+                pStatic = pow(10.0, -languageModel.conditionalNegLog10Prob(wordID: wid, w1: staticW1, w2: w2))
+            } else {
+                pStatic = 0
+            }
+            let pCombined = staticWeight * pStatic + beta * follower.probability
+            merged.append((wordKey, pCombined, display))
+        }
+
+        merged.sort { lhs, rhs in
+            if lhs.prob != rhs.prob { return lhs.prob > rhs.prob }
+            return lhs.key < rhs.key
+        }
+
         var predictions: [String] = []
-        predictions.reserveCapacity(followers.count)
-        for follower in followers {
-            let rank = Int(follower.wordID)
-            guard rank < entryIndexByRank.count else { continue }
-            let rawIdx = Int(entryIndexByRank[rank])
-            guard rawIdx >= 0 else { continue }
-            let word = entries.rawEntries[rawIdx].word
-            let formatted = autoCapitalizesWords ? word : word.lowercased()
+        predictions.reserveCapacity(min(limit, merged.count))
+        for item in merged {
+            let formatted = autoCapitalizesWords ? item.display : item.display.lowercased()
             if !predictions.contains(formatted) {
                 predictions.append(formatted)
                 if predictions.count == limit { break }
@@ -274,6 +360,60 @@ public struct Autocomplete: Sendable {
         extractLeftContext(in: contextBefore, before: endIndex ?? contextBefore.endIndex)
     }
 
+    internal func flushOnlineStores() {
+        userLanguageModel?.flush()
+        spatialOffsets?.flush()
+    }
+
+    /// Returns `(normalizedKey, canonicalDisplayForm)` only if `word` exists in built-in `en.txt` or `userWords`.
+    internal func canonicalVocabularyForm(for word: String) -> (key: String, displayForm: String)? {
+        let normalized = Self.key(for: word)
+        guard !normalized.isEmpty else { return nil }
+        guard let display = resolvedCleanVocabularyDisplayForm(forNormalizedKey: normalized) else { return nil }
+        return (normalized, display)
+    }
+
+    private func resolvedCleanVocabularyDisplayForm(forNormalizedKey key: String) -> String? {
+        if let userWord = userWord(matching: key) {
+            return userWord
+        }
+        if let nodeID = mainTrie.node(for: key) {
+            let wordIdx = mainTrie.nodes[Int(nodeID)].bestWordIndex
+            if wordIdx >= 0 {
+                return entries.rawEntries[Int(wordIdx)].word
+            }
+        }
+        return nil
+    }
+
+    private func resolvedSpatialOffsets(
+        for touchPoints: [TouchPoint?],
+        alignment: KeyboardAlignment
+    ) -> SpatialKeyOffsets {
+        guard let spatialOffsets, touchPoints.contains(where: { $0 != nil }) else { return .zero }
+        return spatialOffsets.snapshot(alignment: alignment, touches: touchPoints)
+    }
+
+    private func extractUserContext(in text: String, before endIndex: String.Index) -> UserContext {
+        guard let userLanguageModel, !userLanguageModel.isEmpty else { return .empty }
+        let token = LeftContext.extractPreviousToken(in: text, before: endIndex)
+        let key: String?
+        let isLexical: Bool
+        switch token {
+        case .sentenceStart:
+            key = EnglishUserLanguageModelStore.sentenceStartKey
+            isLexical = false
+        case .word(let word):
+            key = word
+            isLexical = true
+        case .clauseStart, .none:
+            key = nil
+            isLexical = false
+        }
+        let dist = userLanguageModel.contextDistribution(for: key)
+        return UserContext(key: key, isLexical: isLexical, distribution: dist)
+    }
+
     private func extractLeftContext(in text: String, before endIndex: String.Index) -> LeftContext? {
         guard let languageModel else { return nil }
         return LeftContext.extract(
@@ -285,7 +425,10 @@ public struct Autocomplete: Sendable {
     }
 
     private func wordID(for token: Substring) -> UInt16? {
-        let normalized = Self.key(for: token)
+        wordID(forNormalizedKey: Self.key(for: token))
+    }
+
+    private func wordID(forNormalizedKey normalized: String) -> UInt16? {
         guard let nodeID = mainTrie.node(for: normalized) else { return nil }
         let wordIdx = mainTrie.nodes[Int(nodeID)].bestWordIndex
         guard wordIdx >= 0 else { return nil }
@@ -294,18 +437,15 @@ public struct Autocomplete: Sendable {
         return UInt16(rank)
     }
 
-    private static func buildSuggestions(
+    private func buildSuggestions(
         for typed: Substring,
         corrections: Corrections,
-        entries: Index,
-        userWords: [String],
-        userKeys: [String],
-        preservesListedCapitals: Bool,
-        languageModel: EnglishLanguageModel?,
         leftContext: LeftContext?,
+        userContext: UserContext,
         limit: Int
     ) -> [String] {
         let prefix = Self.key(for: typed)
+        let preservesListedCapitals = autoCapitalizesWords
 
         var suggestions: [String] = []
         func offer(_ match: String) {
@@ -319,18 +459,47 @@ public struct Autocomplete: Sendable {
             offer(replacement)
         }
 
+        var matchingUserIndices: [Int] = []
         for index in userKeys.indices.reversed() where userKeys[index].hasPrefix(prefix) {
-            offer(userWords[index])
+            matchingUserIndices.append(index)
+        }
+        if matchingUserIndices.count > 1, let userLM = userLanguageModel, !userLM.isEmpty {
+            let keys = matchingUserIndices.map { userKeys[$0] }
+            let bonuses = userLM.unigramBonuses(forNormalizedKeys: keys)
+            let scoredUser = matchingUserIndices.enumerated().map { offset, index -> (index: Int, score: Double) in
+                let delta = combinedDeltaLM(
+                    wordKey: userKeys[index],
+                    rank: Self.userWordRank,
+                    isUserWord: true,
+                    staticContext: leftContext,
+                    userContext: userContext
+                )
+                return (index, delta + bonuses[offset])
+            }.sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score < rhs.score }
+                return lhs.index > rhs.index
+            }
+            for item in scoredUser {
+                offer(userWords[item.index])
+            }
+        } else {
+            for index in matchingUserIndices {
+                offer(userWords[index])
+            }
         }
 
         // One letter can match thousands of entries: select top candidates in a single pass,
-        // and contextually re-rank the top ~24 completions when a preceding lexical word exists.
+        // and contextually / personally re-rank the top ~24 completions when context or user LM is active.
         let matches = entries.entries(withPrefix: prefix)
         if suggestions.count < limit, !matches.isEmpty {
-            if let lm = languageModel, let ctx = leftContext, ctx.hasLexicalWord(bosID: lm.bosID) {
+            let hasStaticContext = languageModel.map { lm in
+                leftContext?.hasLexicalWord(bosID: lm.bosID) == true
+            } ?? false
+            let hasUserLM = userLanguageModel.map { !$0.isEmpty } ?? false
+            if hasStaticContext || hasUserLM {
                 let poolSize = Self.completionRerankPool
                 var pool: [Entry] = []
-                pool.reserveCapacity(poolSize + 1)
+                pool.reserveCapacity(poolSize + 8)
                 var worstRank = Int.max
                 for entry in matches {
                     if pool.count < poolSize || entry.rank < worstRank {
@@ -347,11 +516,33 @@ public struct Autocomplete: Sendable {
                         }
                     }
                 }
-                let scored = pool.map { entry -> (entry: Entry, score: Double) in
-                    let delta = entry.rank < lm.vocabCount
-                        ? lm.deltaLM(wordID: UInt16(entry.rank), context: ctx)
-                        : 0
-                    return (entry, Cost.rarity(ofRank: entry.rank) + delta)
+                // Also surface learned bigram followers matching `prefix` even if outside top-24 by global rank.
+                if userContext.isLexical && userContext.distribution.beta > 0 {
+                    for follower in userContext.distribution.followers where follower.word.hasPrefix(prefix) {
+                        if pool.contains(where: { $0.key == follower.word }) { continue }
+                        if let nodeID = mainTrie.node(for: follower.word) {
+                            let wordIdx = mainTrie.nodes[Int(nodeID)].bestWordIndex
+                            if wordIdx >= 0 {
+                                pool.append(entries.rawEntries[Int(wordIdx)])
+                            }
+                        }
+                    }
+                }
+                let bonuses: [Double]
+                if let userLM = userLanguageModel, hasUserLM {
+                    bonuses = userLM.unigramBonuses(forNormalizedKeys: pool.map(\.key))
+                } else {
+                    bonuses = [Double](repeating: 0, count: pool.count)
+                }
+                let scored = pool.enumerated().map { idx, entry -> (entry: Entry, score: Double) in
+                    let delta = combinedDeltaLM(
+                        wordKey: entry.key,
+                        rank: entry.rank,
+                        isUserWord: false,
+                        staticContext: leftContext,
+                        userContext: userContext
+                    )
+                    return (entry, Cost.rarity(ofRank: entry.rank) + delta + bonuses[idx])
                 }.sorted { lhs, rhs in
                     if lhs.score != rhs.score { return lhs.score < rhs.score }
                     return lhs.entry.rank < rhs.entry.rank
@@ -387,16 +578,21 @@ public struct Autocomplete: Sendable {
     public func autocorrection(
         for contextBefore: String,
         isWordComplete: Bool = false,
-        touchPoints: [TouchPoint?] = []
+        touchPoints: [TouchPoint?] = [],
+        alignment: KeyboardAlignment = .full
     ) -> String? {
         let typed = Self.partialWord(in: contextBefore)
         let leftContext = typed.isEmpty ? nil : extractLeftContext(in: contextBefore, before: typed.startIndex)
+        let userContext = typed.isEmpty ? .empty : extractUserContext(in: contextBefore, before: typed.startIndex)
+        let offsets = resolvedSpatialOffsets(for: touchPoints, alignment: alignment)
         let corrections = corrections(
             for: typed,
             in: contextBefore,
             leftContext: leftContext,
+            userContext: userContext,
             isWordComplete: isWordComplete,
-            touchPoints: touchPoints
+            touchPoints: touchPoints,
+            offsets: offsets
         )
         return Self.resolvedAutocorrection(
             from: corrections,
@@ -417,7 +613,8 @@ public struct Autocomplete: Sendable {
 
     public func nextCharacterWeights(
         for contextBefore: String,
-        touchPoints: [TouchPoint?] = []
+        touchPoints: [TouchPoint?] = [],
+        alignment: KeyboardAlignment = .full
     ) -> [Character: Double] {
         let typed = Self.partialWord(in: contextBefore)
         if typed.isEmpty {
@@ -433,9 +630,11 @@ public struct Autocomplete: Sendable {
         if touchPoints.count == typed.count, typed.count <= 3 {
             let bytes = Array(prefix.utf8)
             if bytes.count == typed.count, bytes.allSatisfy({ Self.plainLetters.contains($0) }) {
+                let offsets = resolvedSpatialOffsets(for: touchPoints, alignment: alignment)
                 blendSpatialNeighborPrefixWeights(
                     bytes: bytes,
                     touches: touchPoints,
+                    offsets: offsets,
                     into: &weights
                 )
             }
@@ -465,6 +664,7 @@ public struct Autocomplete: Sendable {
     private func blendSpatialNeighborPrefixWeights(
         bytes: [UInt8],
         touches: [TouchPoint?],
+        offsets: SpatialKeyOffsets,
         into weights: inout LetterWeights
     ) {
         var hasBoundaryTouch = false
@@ -473,7 +673,7 @@ public struct Autocomplete: Sendable {
                   let typedIdx = SpatialKeyModel.letterIndex(for: bytes[pos])
             else { continue }
             for c in 0..<SpatialKeyModel.letterCount where c != typedIdx {
-                if SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c)
+                if SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c, offsets: offsets)
                     < SpatialKeyModel.realWordBoundaryMaxDistance {
                     hasBoundaryTouch = true
                     break
@@ -483,7 +683,7 @@ public struct Autocomplete: Sendable {
         }
         guard hasBoundaryTouch else { return }
 
-        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches)
+        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches, offsets: offsets)
         var candidate = bytes
         for pos in bytes.indices {
             guard let touch = touches[pos],
@@ -491,7 +691,7 @@ public struct Autocomplete: Sendable {
             else { continue }
             let original = bytes[pos]
             for c in 0..<SpatialKeyModel.letterCount where c != typedIdx {
-                guard SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c)
+                guard SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c, offsets: offsets)
                     < SpatialKeyModel.realWordBoundaryMaxDistance
                 else { continue }
                 candidate[pos] = SpatialKeyModel.asciiLowerA + UInt8(c)
@@ -594,44 +794,93 @@ public struct Autocomplete: Sendable {
     }
 
     private func wordStartWeights(for contextBefore: String) -> [Character: Double] {
-        guard let languageModel, !cachedWordStartNormalized.isEmpty else {
+        guard !cachedWordStartNormalized.isEmpty else {
             return cachedWordStartWeights
         }
-        let context = LeftContext.extract(
-            in: contextBefore,
-            before: contextBefore.endIndex,
-            bosID: languageModel.bosID,
-            lookupWordID: { self.wordID(for: $0) }
-        )
-        let w1: UInt16?
-        let w2: UInt16
-        if let prev = context.w2 {
-            w1 = context.w1
-            w2 = prev
-        } else if context.boundary == .clauseStart {
-            w1 = nil
-            w2 = languageModel.bosID
-        } else {
-            return cachedWordStartWeights
+        let userContext = extractUserContext(in: contextBefore, before: contextBefore.endIndex)
+        let userDist = userContext.distribution
+
+        var staticW1: UInt16?
+        var staticW2: UInt16?
+        var staticExcluded: UInt16?
+        if let languageModel {
+            let context = LeftContext.extract(
+                in: contextBefore,
+                before: contextBefore.endIndex,
+                bosID: languageModel.bosID,
+                lookupWordID: { self.wordID(for: $0) }
+            )
+            if let prev = context.w2 {
+                staticW1 = context.w1
+                staticW2 = prev
+                staticExcluded = prev == languageModel.bosID ? nil : prev
+            } else if context.boundary == .clauseStart {
+                staticW1 = nil
+                staticW2 = languageModel.bosID
+                staticExcluded = nil
+            }
         }
-        let excluded: UInt16? = w2 == languageModel.bosID ? nil : w2
-        let followers = languageModel.topFollowers(
-            w1: w1,
-            w2: w2,
-            limit: Self.wordStartContextFollowerLimit,
-            excluding: excluded
-        )
-        guard !followers.isEmpty else { return cachedWordStartWeights }
 
         var ctxWeights = LetterWeights()
-        for follower in followers {
-            let rank = Int(follower.wordID)
-            guard rank < entryIndexByRank.count else { continue }
-            let rawIdx = Int(entryIndexByRank[rank])
-            guard rawIdx >= 0 else { continue }
-            let prob = pow(10.0, -follower.negLog10Prob)
-            ctxWeights.add(prob, toLetterAt: 0, of: entries.rawEntries[rawIdx].key)
+        if userDist.beta == 0 {
+            guard let languageModel, let w2 = staticW2 else { return cachedWordStartWeights }
+            let followers = languageModel.topFollowers(
+                w1: staticW1,
+                w2: w2,
+                limit: Self.wordStartContextFollowerLimit,
+                excluding: staticExcluded
+            )
+            guard !followers.isEmpty else { return cachedWordStartWeights }
+            for follower in followers {
+                let rank = Int(follower.wordID)
+                guard rank < entryIndexByRank.count else { continue }
+                let rawIdx = Int(entryIndexByRank[rank])
+                guard rawIdx >= 0 else { continue }
+                let prob = pow(10.0, -follower.negLog10Prob)
+                ctxWeights.add(prob, toLetterAt: 0, of: entries.rawEntries[rawIdx].key)
+            }
+        } else {
+            let beta = userDist.beta
+            let staticWeight = 1.0 - beta
+            let excludedKey = userContext.isLexical ? userContext.key : nil
+            var seenKeys: Set<String> = []
+            seenKeys.reserveCapacity(Self.wordStartContextFollowerLimit + userDist.followers.count)
+
+            if let languageModel, let w2 = staticW2 {
+                let followers = languageModel.topFollowers(
+                    w1: staticW1,
+                    w2: w2,
+                    limit: Self.wordStartContextFollowerLimit,
+                    excluding: staticExcluded
+                )
+                for follower in followers {
+                    let rank = Int(follower.wordID)
+                    guard rank < entryIndexByRank.count else { continue }
+                    let rawIdx = Int(entryIndexByRank[rank])
+                    guard rawIdx >= 0 else { continue }
+                    let key = entries.rawEntries[rawIdx].key
+                    if key == excludedKey || !seenKeys.insert(key).inserted { continue }
+                    let pStatic = pow(10.0, -follower.negLog10Prob)
+                    let pUser = userDist.probability(for: key)
+                    let pCombined = staticWeight * pStatic + beta * pUser
+                    ctxWeights.add(pCombined, toLetterAt: 0, of: key)
+                }
+            }
+            for follower in userDist.followers {
+                let key = follower.word
+                if key == excludedKey || !seenKeys.insert(key).inserted { continue }
+                guard resolvedCleanVocabularyDisplayForm(forNormalizedKey: key) != nil else { continue }
+                let pStatic: Double
+                if let languageModel, let w2 = staticW2, let wid = wordID(forNormalizedKey: key) {
+                    pStatic = pow(10.0, -languageModel.conditionalNegLog10Prob(wordID: wid, w1: staticW1, w2: w2))
+                } else {
+                    pStatic = 0
+                }
+                let pCombined = staticWeight * pStatic + beta * follower.probability
+                ctxWeights.add(pCombined, toLetterAt: 0, of: key)
+            }
         }
+
         let ctxNormalized = ctxWeights.normalized
         guard !ctxNormalized.isEmpty else { return cachedWordStartWeights }
 
@@ -708,7 +957,7 @@ public struct Autocomplete: Sendable {
     }
 
     /// False for the tail of a token like "5mins", "@jsmith", "user_name" or "i.e.".
-    private static func isStandaloneWord(_ typed: Substring, in contextBefore: String) -> Bool {
+    static func isStandaloneWord(_ typed: Substring, in contextBefore: String) -> Bool {
         contextBeforeWord(typed, in: contextBefore).last?.isWhitespace ?? true
     }
 
@@ -922,12 +1171,56 @@ extension Autocomplete {
         return languageModel.deltaLM(wordID: UInt16(rank), context: context)
     }
 
+    @inline(__always)
+    private func combinedDeltaLM(
+        wordKey: String,
+        rank: Int,
+        isUserWord: Bool,
+        staticContext: LeftContext?,
+        userContext: UserContext
+    ) -> Double {
+        let userDist = userContext.distribution
+        guard userContext.isLexical && userDist.beta > 0 else {
+            return contextualDeltaLM(forRank: rank, isUserWord: isUserWord, context: staticContext)
+        }
+        let beta = userDist.beta
+        let pUser = userDist.probability(for: wordKey)
+        if !isUserWord, let lm = languageModel, rank >= 0, rank < lm.vocabCount {
+            let wid = UInt16(rank)
+            let uniNegLog10 = lm.unigramNegLog10Prob(wordID: wid)
+            let condNegLog10: Double
+            if let ctx = staticContext, ctx.hasLexicalWord(bosID: lm.bosID), let w2 = ctx.w2 {
+                condNegLog10 = lm.conditionalNegLog10Prob(wordID: wid, w1: ctx.w1, w2: w2)
+            } else {
+                condNegLog10 = uniNegLog10
+            }
+            let combinedNegLog10: Double
+            if pUser > 0 {
+                let pStatic = pow(10.0, -condNegLog10)
+                let pCombined = (1.0 - beta) * pStatic + beta * pUser
+                combinedNegLog10 = -log10(max(pCombined, 1e-15))
+            } else {
+                combinedNegLog10 = condNegLog10 - log10(max(1.0 - beta, 1e-15))
+            }
+            let raw = EnglishLanguageModel.defaultLambdaCtx * (combinedNegLog10 - uniNegLog10)
+            return min(max(raw, EnglishLanguageModel.defaultMinDelta), EnglishLanguageModel.defaultMaxDelta)
+        }
+        guard pUser > 0 else { return 0 }
+        let fallbackUniNegLog10 = 3.0
+        let pCombined = (1.0 - beta) * 1e-3 + beta * pUser
+        let combinedNegLog10 = -log10(max(pCombined, 1e-15))
+        let raw = EnglishLanguageModel.defaultLambdaCtx * (combinedNegLog10 - fallbackUniNegLog10)
+        return min(max(raw, EnglishLanguageModel.defaultMinDelta), EnglishLanguageModel.defaultMaxDelta)
+    }
+
     private func corrections(
         for typed: Substring,
         in contextBefore: String,
         leftContext: LeftContext?,
+        userContext: UserContext,
         isWordComplete: Bool = false,
-        touchPoints: [TouchPoint?] = []
+        touchPoints: [TouchPoint?] = [],
+        offsets: SpatialKeyOffsets = .zero
     ) -> Corrections {
         guard !typed.isEmpty, Self.isStandaloneWord(typed, in: contextBefore) else { return .none }
         let key = Self.key(for: typed)
@@ -954,7 +1247,9 @@ extension Autocomplete {
                     typed: typed,
                     in: contextBefore,
                     leftContext: leftContext,
-                    touches: alignedTouches
+                    userContext: userContext,
+                    touches: alignedTouches,
+                    offsets: offsets
                 ) {
                     return spatialRealWord
                 }
@@ -965,7 +1260,9 @@ extension Autocomplete {
                        typed: typed,
                        in: contextBefore,
                        leftContext: leftContext,
+                       userContext: userContext,
                        touches: [],
+                       offsets: .zero,
                        overriding: plain
                    ) {
                     return twoLetter
@@ -1002,7 +1299,9 @@ extension Autocomplete {
                typed: typed,
                in: contextBefore,
                leftContext: leftContext,
-               touches: alignedTouches
+               userContext: userContext,
+               touches: alignedTouches,
+               offsets: offsets
            ) {
             return twoLetter
         }
@@ -1012,7 +1311,9 @@ extension Autocomplete {
         let nearby = beamSearchCorrections(
             for: key,
             touches: alignedTouches,
+            offsets: offsets,
             leftContext: leftContext,
+            userContext: userContext,
             allowingTwoMistakes: prefixSuppressionScore == .infinity
         )
         let hasDeliberateCapital = Self.hasDeliberateCapital(typed, in: contextBefore)
@@ -1032,7 +1333,7 @@ extension Autocomplete {
         } ?? false
 
         if !hasStrongSingleWord,
-           let split = splitCorrection(for: key, leftContext: leftContext),
+           let split = splitCorrection(for: key, leftContext: leftContext, userContext: userContext),
            split.rawScore < rawUnfinishedWordScore {
             let words = [split.word] + nearby.map(\.word)
             return Corrections(words: words, replaceTyped: !hasDeliberateCapital)
@@ -1066,7 +1367,9 @@ extension Autocomplete {
         typed: Substring,
         in contextBefore: String,
         leftContext: LeftContext?,
-        touches: [TouchPoint?]
+        userContext: UserContext,
+        touches: [TouchPoint?],
+        offsets: SpatialKeyOffsets
     ) -> Corrections? {
         guard !Self.isMultiLetterAllCaps(typed), !Self.hasDeliberateCapital(typed, in: contextBefore) else {
             return nil
@@ -1075,7 +1378,7 @@ extension Autocomplete {
         let length = bytes.count
         guard length >= 2, bytes.allSatisfy({ Self.plainLetters.contains($0) }) else { return nil }
 
-        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches)
+        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches, offsets: offsets)
         guard costTable.hasTouchPoints else { return nil }
 
         var typedSpatialCost = 0.0
@@ -1084,25 +1387,25 @@ extension Autocomplete {
                 typedSpatialCost += costTable.pureDelta(at: pos, forLetterIndex: idx)
             }
         }
-        let activeLM: EnglishLanguageModel?
-        let activeCtx: LeftContext?
-        if let lm = languageModel, let ctx = leftContext, ctx.hasLexicalWord(bosID: lm.bosID) {
-            activeLM = lm
-            activeCtx = ctx
-        } else {
-            activeLM = nil
-            activeCtx = nil
-        }
+        let hasStaticContext = languageModel.map { lm in
+            leftContext?.hasLexicalWord(bosID: lm.bosID) == true
+        } ?? false
+        let hasUserContext = userContext.isLexical && userContext.distribution.beta > 0
+        let hasContext = hasStaticContext || hasUserContext
+        let activeUserLM = (userLanguageModel?.isEmpty == false) ? userLanguageModel : nil
 
         let typedRawScore = typedSpatialCost + Cost.rarity(ofRank: plain.rank)
-        let typedDeltaLM: Double
-        if let activeLM, let activeCtx, plain.rank < activeLM.vocabCount {
-            typedDeltaLM = activeLM.deltaLM(wordID: UInt16(plain.rank), context: activeCtx)
-        } else {
-            typedDeltaLM = 0
-        }
-        let typedTotalScore = typedRawScore + typedDeltaLM
-        let lmLowerBoundShift = activeLM != nil ? EnglishLanguageModel.defaultMinDelta : 0.0
+        let typedDeltaLM = combinedDeltaLM(
+            wordKey: key,
+            rank: plain.rank,
+            isUserWord: false,
+            staticContext: leftContext,
+            userContext: userContext
+        )
+        let typedUniBonus = activeUserLM?.unigramBonus(for: key) ?? 0
+        let typedTotalScore = typedRawScore + typedDeltaLM + typedUniBonus
+        let lmLowerBoundShift = (hasContext ? EnglishLanguageModel.defaultMinDelta : 0.0)
+            - (activeUserLM != nil ? EnglishUserLanguageModelStore.maxUnigramBonus : 0.0)
 
         // Precompute which candidate letters are within boundary reach at each position.
         // Dead-center taps admit only the typed letter itself, making the search a trivial 1-path walk.
@@ -1113,7 +1416,7 @@ extension Autocomplete {
             var mask: UInt32 = 1 << UInt32(typedIdx)
             if let touch = touches[pos] {
                 for c in 0..<SpatialKeyModel.letterCount where c != typedIdx {
-                    if SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c)
+                    if SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c, offsets: offsets)
                         < SpatialKeyModel.realWordBoundaryMaxDistance {
                         mask |= (1 << UInt32(c))
                         anyBoundaryAlternative = true
@@ -1126,7 +1429,7 @@ extension Autocomplete {
 
         let typedHasCapital = typed.contains(where: \.isUppercase)
         let maxTargetRank = length == 2
-            ? (activeLM != nil ? Self.contextualTwoLetterMaxTargetRank : Self.twoLetterMaxTargetRank)
+            ? (hasContext ? Self.contextualTwoLetterMaxTargetRank : Self.twoLetterMaxTargetRank)
             : Self.autoReplaceMaxRank
         var best: Correction?
 
@@ -1139,14 +1442,17 @@ extension Autocomplete {
                 guard entry.rank < maxTargetRank else { return }
                 if !typedHasCapital && entry.word.contains(where: \.isUppercase) { return }
                 let rawScore = spatialCost + Cost.rarity(ofRank: entry.rank)
-                let candDeltaLM: Double
-                if let activeLM, let activeCtx, entry.rank < activeLM.vocabCount {
-                    candDeltaLM = activeLM.deltaLM(wordID: UInt16(entry.rank), context: activeCtx)
-                } else {
-                    candDeltaLM = 0
-                }
-                let totalScore = rawScore + candDeltaLM
-                let hysteresis = (activeLM != nil && rawScore >= typedRawScore) ? Self.realWordContextHysteresis : 0.0
+                let candDeltaLM = combinedDeltaLM(
+                    wordKey: entry.key,
+                    rank: entry.rank,
+                    isUserWord: false,
+                    staticContext: leftContext,
+                    userContext: userContext
+                )
+                let candUniBonus = activeUserLM?.unigramBonus(for: entry.key) ?? 0
+                let totalScore = rawScore + candDeltaLM + candUniBonus
+                let hysteresis = ((hasContext || activeUserLM != nil) && rawScore >= typedRawScore)
+                    ? Self.realWordContextHysteresis : 0.0
                 guard totalScore + hysteresis < typedTotalScore else { return }
                 if best == nil || (totalScore, entry.word) < (best!.score, best!.word) {
                     best = Correction(word: entry.word, score: totalScore, rawScore: rawScore, rank: entry.rank, isUserWord: false)
@@ -1201,7 +1507,9 @@ extension Autocomplete {
     private func beamSearchCorrections(
         for key: String,
         touches: [TouchPoint?],
+        offsets: SpatialKeyOffsets,
         leftContext: LeftContext?,
+        userContext: UserContext,
         allowingTwoMistakes: Bool
     ) -> [Correction] {
         let typed = Array(key.utf8)
@@ -1214,7 +1522,7 @@ extension Autocomplete {
         let maxEdits: UInt8 = (allowingTwoMistakes
             && length >= Self.minLengthForTwoMistakes
             && length <= Self.maxLengthForTwoMistakes) ? 2 : 1
-        let costTable = SpatialKeyModel.WordCostTable(typed: typed, touches: touches)
+        let costTable = SpatialKeyModel.WordCostTable(typed: typed, touches: touches, offsets: offsets)
 
         var candidates: [String: (score: Double, rank: Int, isUserWord: Bool)] = [:]
 
@@ -1228,6 +1536,7 @@ extension Autocomplete {
             on: mainTrie,
             typed: typed,
             touches: touches,
+            offsets: offsets,
             costTable: costTable,
             maxScore: maxScore,
             maxEdits: maxEdits,
@@ -1247,6 +1556,7 @@ extension Autocomplete {
                 on: userTrie,
                 typed: typed,
                 touches: touches,
+                offsets: offsets,
                 costTable: costTable,
                 maxScore: maxScore,
                 maxEdits: maxEdits,
@@ -1272,13 +1582,26 @@ extension Autocomplete {
         }
         ranked.sort { ($0.rawScore, $0.word) < ($1.rawScore, $1.word) }
 
-        if let lm = languageModel, let ctx = leftContext, ctx.hasLexicalWord(bosID: lm.bosID), ranked.count > 1 {
+        let hasStaticContext = languageModel.map { lm in
+            leftContext?.hasLexicalWord(bosID: lm.bosID) == true
+        } ?? false
+        let hasUserLM = userLanguageModel.map { !$0.isEmpty } ?? false
+        if (hasStaticContext || hasUserLM), ranked.count > 1 {
             let rerankCount = min(ranked.count, Self.beamRerankPool)
+            let candidateKeys = hasUserLM ? (0..<rerankCount).map { Self.key(for: ranked[$0].word) } : []
+            let bonuses = (hasUserLM ? userLanguageModel?.unigramBonuses(forNormalizedKeys: candidateKeys) : nil)
+                ?? [Double](repeating: 0, count: rerankCount)
             for idx in 0..<rerankCount {
                 let c = ranked[idx]
-                if !c.isUserWord && c.rank >= 0 && c.rank < lm.vocabCount {
-                    ranked[idx].score = c.rawScore + lm.deltaLM(wordID: UInt16(c.rank), context: ctx)
-                }
+                let cKey = hasUserLM ? candidateKeys[idx] : ""
+                let delta = combinedDeltaLM(
+                    wordKey: cKey,
+                    rank: c.rank,
+                    isUserWord: c.isUserWord,
+                    staticContext: leftContext,
+                    userContext: userContext
+                )
+                ranked[idx].score = c.rawScore + delta + bonuses[idx]
             }
             ranked[0..<rerankCount].sort { ($0.score, $0.word) < ($1.score, $1.word) }
         }
@@ -1289,6 +1612,7 @@ extension Autocomplete {
         on trie: WordTrie,
         typed: [UInt8],
         touches: [TouchPoint?],
+        offsets: SpatialKeyOffsets,
         costTable: SpatialKeyModel.WordCostTable,
         maxScore: Double,
         maxEdits: UInt8,
@@ -1432,12 +1756,14 @@ extension Autocomplete {
                     let nearPrevious = i > 0 && Self.isAdjacentForDeletion(
                         deletedByte: ch,
                         deletedTouch: i < touches.count ? touches[i] : nil,
-                        neighborByte: typed[i - 1]
+                        neighborByte: typed[i - 1],
+                        offsets: offsets
                     )
                     let nearNext = i + 1 < length && Self.isAdjacentForDeletion(
                         deletedByte: ch,
                         deletedTouch: i < touches.count ? touches[i] : nil,
-                        neighborByte: typed[i + 1]
+                        neighborByte: typed[i + 1],
+                        offsets: offsets
                     )
                     if nearPrevious || nearNext {
                         let shortTrailing = length <= Self.minLengthForOneMistake && i == length - 1
@@ -1640,10 +1966,11 @@ extension Autocomplete {
     private static func isAdjacentForDeletion(
         deletedByte: UInt8,
         deletedTouch: TouchPoint?,
-        neighborByte: UInt8
+        neighborByte: UInt8,
+        offsets: SpatialKeyOffsets = .zero
     ) -> Bool {
         if let deletedTouch, let neighborIdx = SpatialKeyModel.letterIndex(for: neighborByte) {
-            return SpatialKeyModel.normalizedDistance(touch: deletedTouch, letterIndex: neighborIdx)
+            return SpatialKeyModel.normalizedDistance(touch: deletedTouch, letterIndex: neighborIdx, offsets: offsets)
                 < SpatialKeyModel.adjacentKeyMaxDistance
         }
         return SpatialKeyModel.keyDistance(from: deletedByte, to: neighborByte) < fallbackAdjacentKeyMaxDistance
@@ -1657,7 +1984,9 @@ extension Autocomplete {
         typed: Substring,
         in contextBefore: String,
         leftContext: LeftContext?,
+        userContext: UserContext,
         touches: [TouchPoint?],
+        offsets: SpatialKeyOffsets,
         overriding listedEntry: Entry? = nil
     ) -> Corrections? {
         guard !Self.isMultiLetterAllCaps(typed), !Self.hasDeliberateCapital(typed, in: contextBefore) else {
@@ -1669,13 +1998,22 @@ extension Autocomplete {
         let bytes = Array(key.utf8)
         guard bytes.count == 2, bytes.allSatisfy({ Self.plainLetters.contains($0) }) else { return nil }
 
-        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches)
+        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches, offsets: offsets)
         let hasTouches = costTable.hasTouchPoints
+        let activeUserLM = (userLanguageModel?.isEmpty == false) ? userLanguageModel : nil
         var best: Correction?
 
         func consider(_ entry: Entry, rawScore: Double) {
             guard rawScore <= Self.twoLetterMaxScore else { return }
-            let ctxScore = rawScore + contextualDeltaLM(forRank: entry.rank, isUserWord: false, context: leftContext)
+            let delta = combinedDeltaLM(
+                wordKey: entry.key,
+                rank: entry.rank,
+                isUserWord: false,
+                staticContext: leftContext,
+                userContext: userContext
+            )
+            let uniBonus = activeUserLM?.unigramBonus(for: entry.key) ?? 0
+            let ctxScore = rawScore + delta + uniBonus
             if best == nil || (ctxScore, entry.word) < (best!.score, best!.word) {
                 best = Correction(word: entry.word, score: ctxScore, rawScore: rawScore, rank: entry.rank, isUserWord: false)
             }
@@ -1797,7 +2135,11 @@ extension Autocomplete {
 
     /// Splits a run-together unknown word ("itwas" -> "it was") or replaces an interior bottom-row slip
     /// ("itbis" -> "it is") into two high-frequency words using O(L) Trie lookups and internal/left LM deltas.
-    private func splitCorrection(for key: String, leftContext: LeftContext?) -> Correction? {
+    private func splitCorrection(
+        for key: String,
+        leftContext: LeftContext?,
+        userContext: UserContext
+    ) -> Correction? {
         let bytes = Array(key.utf8)
         guard bytes.count >= Self.minLengthForWordSplit,
               bytes.allSatisfy({ Self.plainLetters.contains($0) })
@@ -1820,11 +2162,30 @@ extension Autocomplete {
         }
 
         func splitContextualDelta(left: Entry, right: Entry) -> Double {
-            guard let lm = languageModel, left.rank < lm.vocabCount, right.rank < lm.vocabCount else {
-                return 0
+            let leftDelta = combinedDeltaLM(
+                wordKey: left.key,
+                rank: left.rank,
+                isUserWord: false,
+                staticContext: leftContext,
+                userContext: userContext
+            )
+            let rightStaticContext: LeftContext?
+            if let lm = languageModel, left.rank < lm.vocabCount {
+                rightStaticContext = LeftContext(w2: UInt16(left.rank), w1: leftContext?.w2, boundary: .none)
+            } else {
+                rightStaticContext = nil
             }
-            let leftDelta = contextualDeltaLM(forRank: left.rank, isUserWord: false, context: leftContext)
-            let rightDelta = lm.deltaLM(wordID: UInt16(right.rank), w1: leftContext?.w2, w2: UInt16(left.rank))
+            let rightUserDist = (userLanguageModel?.isEmpty == false)
+                ? (userLanguageModel?.contextDistribution(for: left.key) ?? .empty)
+                : .empty
+            let rightUserContext = UserContext(key: left.key, isLexical: true, distribution: rightUserDist)
+            let rightDelta = combinedDeltaLM(
+                wordKey: right.key,
+                rank: right.rank,
+                isUserWord: false,
+                staticContext: rightStaticContext,
+                userContext: rightUserContext
+            )
             return leftDelta + rightDelta
         }
 
