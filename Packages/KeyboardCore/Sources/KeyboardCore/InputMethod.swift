@@ -192,10 +192,14 @@ public struct InputContext: Equatable, Sendable {
     public var textBefore: String
     /// Event time on a monotonic clock.
     public var time: TimeInterval
+    /// Optional release/commit touch coordinate in layout key-grid units.
+    /// `nil` for non-touch input (VoiceOver, hardware keyboards, repeating backspace, unit tests).
+    public var touchPoint: TouchPoint?
 
-    public init(textBefore: String, time: TimeInterval) {
+    public init(textBefore: String, time: TimeInterval, touchPoint: TouchPoint? = nil) {
         self.textBefore = textBefore
         self.time = time
+        self.touchPoint = touchPoint
     }
 }
 

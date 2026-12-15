@@ -73,12 +73,17 @@ public final class KeyboardSession {
 
     public var state: InputMethodState { activeInputMethod.state }
 
-    public func press(_ key: KeyAction, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
+    public func press(
+        _ key: KeyAction,
+        contextBefore: String,
+        at time: TimeInterval,
+        touchPoint: TouchPoint? = nil
+    ) -> [TextEdit] {
         if key == .globe {
             lastEventTime = time
             return switchToNextMode(contextBefore: contextBefore)
         }
-        return send(.key(key), contextBefore: contextBefore, at: time)
+        return send(.key(key), contextBefore: contextBefore, at: time, touchPoint: touchPoint)
     }
 
     public func select(_ candidate: Candidate, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
@@ -122,9 +127,17 @@ public final class KeyboardSession {
         send(.endComposition, contextBefore: contextBefore, at: lastEventTime)
     }
 
-    private func send(_ event: InputEvent, contextBefore: String, at time: TimeInterval) -> [TextEdit] {
+    private func send(
+        _ event: InputEvent,
+        contextBefore: String,
+        at time: TimeInterval,
+        touchPoint: TouchPoint? = nil
+    ) -> [TextEdit] {
         lastEventTime = time
-        let edits = activeInputMethod.handle(event, context: InputContext(textBefore: contextBefore, time: time))
+        let edits = activeInputMethod.handle(
+            event,
+            context: InputContext(textBefore: contextBefore, time: time, touchPoint: touchPoint)
+        )
         syncAutocompleteFromActiveInputMethod()
         return syncingHostMarkedText(edits)
     }

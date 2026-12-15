@@ -54,7 +54,7 @@ final class KeyboardView: UIView {
 
     var hitTestCharacterWeights: [Character: Double] = [:]
 
-    var onKeyPress: ((KeyAction) -> Void)?
+    var onKeyPress: ((KeyAction, TouchPoint?) -> Void)?
 
     /// Reports physical key travel for sound feedback, separately from the action a key fires.
     var onKeyStroke: ((KeySoundStroke, KeyAction) -> Void)?
@@ -75,6 +75,7 @@ final class KeyboardView: UIView {
     private struct TrackedTouch {
         var keyIndex: Int?
         var firesOnRelease: Bool
+        var lastPoint: CGPoint
     }
 
     private static let regularKeySpacing = CGSize(width: 6, height: 11)
@@ -171,7 +172,7 @@ final class KeyboardView: UIView {
         calloutView.isHidden = true
         menuView.isHidden = true
         symbolGridView.onSelect = { [weak self] symbol in
-            self?.onKeyPress?(.character(symbol))
+            self?.onKeyPress?(.character(symbol), nil)
         }
         mechanicalAccentBarView.isUserInteractionEnabled = false
         mechanicalAccentBarView.layer.cornerRadius = 1.25
@@ -302,7 +303,7 @@ final class KeyboardView: UIView {
             view.isSelectedAccessibility = isSelectedShift || key.style == .active
             let action = key.action
             view.onAccessibilityActivate = { [weak self] in
-                self?.onKeyPress?(action)
+                self?.onKeyPress?(action, nil)
             }
         }
     }
@@ -654,9 +655,10 @@ final class KeyboardView: UIView {
         }
         commitTrackedTouches()
         for touch in touches {
-            let index = keyIndex(at: touch.location(in: self))
+            let location = touch.location(in: self)
+            let index = keyIndex(at: location)
             let isBackspace = index.map { keys[$0].action == .backspace } ?? false
-            trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: !isBackspace)
+            trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: !isBackspace, lastPoint: location)
             activeCalloutTouch = touch
             setHighlighted(true, at: index)
             if let index {
@@ -666,7 +668,7 @@ final class KeyboardView: UIView {
                 scheduleMenuHold(for: touch)
             }
             if isBackspace {
-                onKeyPress?(.backspace)
+                onKeyPress?(.backspace, nil)
                 startRepeatingBackspace()
             }
         }
@@ -684,8 +686,12 @@ final class KeyboardView: UIView {
                 continue
             }
             guard let tracked = trackedTouches[touch] else { continue }
-            let index = keyIndex(at: touch.location(in: self))
-            guard index != tracked.keyIndex else { continue }
+            let location = touch.location(in: self)
+            let index = keyIndex(at: location)
+            guard index != tracked.keyIndex else {
+                trackedTouches[touch]?.lastPoint = location
+                continue
+            }
             if touch === menuHoldTouch {
                 cancelMenuHold()
             }
@@ -694,7 +700,7 @@ final class KeyboardView: UIView {
             }
             setHighlighted(false, at: tracked.keyIndex)
             setHighlighted(true, at: index)
-            trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: true)
+            trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: true, lastPoint: location)
             activeCalloutTouch = touch
         }
         updateCallout()
@@ -706,6 +712,9 @@ final class KeyboardView: UIView {
             if touch === menuTouch {
                 finishMenuTouch()
             } else {
+                if trackedTouches[touch] != nil {
+                    trackedTouches[touch]?.lastPoint = touch.location(in: self)
+                }
                 release(touch, fires: true)
             }
         }
@@ -824,8 +833,9 @@ final class KeyboardView: UIView {
         if !tracked.firesOnRelease {
             stopRepeatingBackspace()
         } else if fires, let index = tracked.keyIndex {
+            let normalizedTouch = touchPoint(at: tracked.lastPoint)
             // Invoke last: may mutate layout and rebuild keys re-entrantly.
-            onKeyPress?(keys[index].action)
+            onKeyPress?(keys[index].action, normalizedTouch)
         }
     }
 
@@ -928,6 +938,19 @@ final class KeyboardView: UIView {
         return KeyboardGeometry.keyIndex(at: CGPoint(x: localX, y: localY), in: keyFrames, characterWeights: hitTestCharacterWeights)
     }
 
+    private func touchPoint(at point: CGPoint) -> TouchPoint? {
+        guard contentView.bounds.width > 0, contentView.bounds.height > 0 else { return nil }
+        let localX = min(max(point.x - contentView.frame.minX, 0), contentView.bounds.width - 0.001)
+        let localY = point.y - contentView.frame.minY
+        return KeyboardGeometry.touchPoint(
+            at: CGPoint(x: localX, y: localY),
+            for: layout,
+            in: contentView.bounds.size,
+            keySpacing: keySpacing,
+            edgeInsets: keyEdgeInsets
+        )
+    }
+
     private func setHighlighted(_ isHighlighted: Bool, at index: Int?) {
         guard let index, keyViews.indices.contains(index) else { return }
         keyViews[index].isHighlighted = isHighlighted
@@ -942,7 +965,7 @@ final class KeyboardView: UIView {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.onKeyStroke?(.down, .backspace)
-                self?.onKeyPress?(.backspace)
+                self?.onKeyPress?(.backspace, nil)
             }
         }
         RunLoop.main.add(timer, forMode: .common)

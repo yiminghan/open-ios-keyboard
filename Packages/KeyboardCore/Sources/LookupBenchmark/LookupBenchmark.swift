@@ -1,3 +1,4 @@
+import Foundation
 import KeyboardCore
 
 /// `swift run -c release LookupBenchmark`. Absolute times are host-specific (a phone is slower than a Mac);
@@ -13,7 +14,9 @@ enum LookupBenchmark {
         let clock = ContinuousClock()
         var english = Autocomplete(words: [])
         let loading = clock.measure { english = Autocomplete.english }
-        print("Loading the English list, once: \(format(loading, unit: .milliseconds))\n")
+        let trieMB = Double(english.trieMemoryFootprintBytes) / (1024 * 1024)
+        print("Loading the English list + Trie, once: \(format(loading, unit: .milliseconds))")
+        print(String(format: "Compact Trie: %d nodes, %.2f MB\n", english.trieNodeCount, trieMB))
 
         print(row("", "cases", "median", "95th", "slowest", ""))
 
@@ -62,6 +65,21 @@ enum LookupBenchmark {
             withUserWords.userWords = madeUpWords(count)
             report("\(count) words", mistypedWords) { withUserWords.autocorrection(for: $0) == nil ? 0 : 1 }
         }
+
+        print("\nSpatial touch decoding (with per-keystroke coordinates)")
+        let spatialMistypedCases = spatialCases(for: mistypedWords + spatialMultiErrorWords, jitter: 0.35)
+        let spatialRealWordCases = spatialBoundaryRealWordCases()
+        reportSpatial("mistyped + touches", spatialMistypedCases) { word, touches in
+            english.autocorrection(for: word, isWordComplete: true, touchPoints: touches) == nil ? 0 : 1
+        }
+        reportSpatial("real-word boundary", spatialRealWordCases) { word, touches in
+            english.autocorrection(for: word, isWordComplete: true, touchPoints: touches) == nil ? 0 : 1
+        }
+        reportSpatial("spatial full lookup", spatialMistypedCases) { word, touches in
+            let lookup = english.lookup(for: word, touchPoints: touches)
+            return lookup.suggestions.count + (lookup.autocorrection == nil ? 0 : 1)
+                + english.nextCharacterWeights(for: word).count
+        }
     }
 
     static let passage = """
@@ -86,6 +104,89 @@ enum LookupBenchmark {
         "accomodate", "neccessary", "enviroment", "embarassing", "independant", "responsability",
         "internationalizatoin",
     ]
+
+    static let spatialMultiErrorWords = [
+        "jt", "tahr", "wahy", "thakms", "becuasr", "tomoroe", "thnka", "bood", "znd", "nello", "mook", "sone",
+    ]
+
+    static func spatialCases(for words: [String], jitter: Double) -> [(String, [TouchPoint?])] {
+        var state = deterministicSeed
+        func nextUnit() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double((state >> 33) & 0xFFFF) / Double(0xFFFF) - 0.5
+        }
+        return words.map { word in
+            let touches: [TouchPoint?] = word.map { ch in
+                guard let center = Autocomplete.keyCenter(for: ch) else { return nil }
+                return TouchPoint(
+                    x: center.x + nextUnit() * jitter,
+                    y: center.y + nextUnit() * jitter,
+                    keyAspectRatio: 1.35
+                )
+            }
+            return (word, touches)
+        }
+    }
+
+    static func spatialBoundaryRealWordCases() -> [(String, [TouchPoint?])] {
+        func boundary(_ word: String, pos: Int, from base: Character, toward target: Character) -> (String, [TouchPoint?]) {
+            var touches: [TouchPoint?] = word.map { ch in
+                guard var c = Autocomplete.keyCenter(for: ch) else { return nil }
+                c.keyAspectRatio = 1.35
+                return c
+            }
+            if let a = Autocomplete.keyCenter(for: base), let b = Autocomplete.keyCenter(for: target) {
+                touches[pos] = TouchPoint(
+                    x: a.x + (b.x - a.x) * 0.44,
+                    y: a.y + (b.y - a.y) * 0.44,
+                    keyAspectRatio: 1.35
+                )
+            }
+            return (word, touches)
+        }
+        return [
+            boundary("tine", pos: 2, from: "n", toward: "m"),
+            boundary("on", pos: 0, from: "o", toward: "i"),
+            boundary("hum", pos: 1, from: "u", toward: "i"),
+            boundary("tome", pos: 1, from: "o", toward: "i"),
+            boundary("goof", pos: 3, from: "f", toward: "d"),
+            boundary("ans", pos: 2, from: "s", toward: "d"),
+            boundary("fir", pos: 1, from: "i", toward: "o"),
+            ("time", "time".map { Autocomplete.keyCenter(for: $0) }),
+            ("tine", "tine".map { Autocomplete.keyCenter(for: $0) }),
+            ("on", "on".map { Autocomplete.keyCenter(for: $0) }),
+        ]
+    }
+
+    static func reportSpatial(
+        _ label: String,
+        _ cases: [(String, [TouchPoint?])],
+        _ lookup: (String, [TouchPoint?]) -> Int
+    ) {
+        let clock = ContinuousClock()
+        var found = 0
+        var times: [(context: String, time: Duration)] = cases.map { item in
+            let fastestRound = (0..<rounds).map { _ in
+                clock.measure {
+                    for _ in 0..<callsPerRound { found &+= lookup(item.0, item.1) }
+                }
+            }.min()!
+            return (item.0, fastestRound / callsPerRound)
+        }
+        precondition(found >= 0)
+
+        times.sort { $0.time < $1.time }
+        let slowest = times[times.count - 1]
+        let ending = slowest.context.count > 12 ? "…" + slowest.context.suffix(12) : slowest.context
+        print(row(
+            "  " + label,
+            String(times.count),
+            format(times[times.count / 2].time),
+            format(times[(times.count - 1) * 95 / 100].time),
+            format(slowest.time),
+            "after \"\(ending)\""
+        ))
+    }
 
     static func report(_ label: String, _ contexts: [String], _ lookup: (String) -> Int) {
         let clock = ContinuousClock()

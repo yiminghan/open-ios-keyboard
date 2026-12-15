@@ -128,8 +128,8 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
 
-        keyboardView.onKeyPress = { [weak self] key in
-            self?.handle(key)
+        keyboardView.onKeyPress = { [weak self] key, touchPoint in
+            self?.handle(key, touchPoint: touchPoint)
         }
         keyboardView.onKeyStroke = { [weak self] stroke, key in
             self?.keySoundPlayer.play(stroke, keyClass: KeySoundKeyClass(key))
@@ -421,9 +421,9 @@ final class KeyboardViewController: UIInputViewController {
         ProcessInfo.processInfo.systemUptime
     }
 
-    private func handle(_ key: KeyAction) {
+    private func handle(_ key: KeyAction, touchPoint: TouchPoint? = nil) {
         if case .search = emojiPresentation {
-            handleEmojiSearchKey(key)
+            handleEmojiSearchKey(key, touchPoint: touchPoint)
             return
         }
         if key == .emoji {
@@ -434,7 +434,7 @@ final class KeyboardViewController: UIInputViewController {
             advanceToNextInputMode()
             return
         }
-        apply(session.press(key, contextBefore: contextBefore, at: now))
+        apply(session.press(key, contextBefore: contextBefore, at: now, touchPoint: touchPoint))
     }
 
     /// With a single input mode a tap already changes keyboards, so there is nothing to list.
@@ -602,7 +602,7 @@ final class KeyboardViewController: UIInputViewController {
         )
     }
 
-    private func handleEmojiSearchKey(_ key: KeyAction) {
+    private func handleEmojiSearchKey(_ key: KeyAction, touchPoint: TouchPoint? = nil) {
         guard let searchSession else { return }
         if key == .emoji {
             returnToEmojiPicker()
@@ -616,7 +616,7 @@ final class KeyboardViewController: UIInputViewController {
         if key == .return, searchSession.state.composition == nil {
             return
         }
-        applySearchEdits(searchSession.press(key, contextBefore: searchQuery, at: now))
+        applySearchEdits(searchSession.press(key, contextBefore: searchQuery, at: now, touchPoint: touchPoint))
     }
 
     private func applySearchEdits(_ edits: [TextEdit]) {

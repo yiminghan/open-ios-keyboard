@@ -30,20 +30,20 @@ public struct Autocomplete: Sendable {
     }
 
     private struct Index: Sendable {
-        private let entries: [Entry]
+        let rawEntries: [Entry]
 
         init(_ entries: [Entry]) {
-            self.entries = entries.sorted { $0.key < $1.key }
+            self.rawEntries = entries.sorted { $0.key < $1.key }
         }
 
         func entries(withPrefix prefix: String) -> ArraySlice<Entry> {
             let start = partitioningIndex { !($0.key < prefix) }
-            return entries[start..<partitioningIndex { !($0.key < prefix || $0.key.hasPrefix(prefix)) }]
+            return rawEntries[start..<partitioningIndex { !($0.key < prefix || $0.key.hasPrefix(prefix)) }]
         }
 
         func entries(for key: String) -> ArraySlice<Entry> {
             let start = partitioningIndex { !($0.key < key) }
-            return entries[start...].prefix { $0.key == key }
+            return rawEntries[start...].prefix { $0.key == key }
         }
 
         func mostCommon(for key: String) -> Entry? {
@@ -56,10 +56,10 @@ public struct Autocomplete: Sendable {
 
         private func partitioningIndex(where passes: (Entry) -> Bool) -> Int {
             var low = 0
-            var high = entries.count
+            var high = rawEntries.count
             while low < high {
                 let middle = (low + high) / 2
-                if passes(entries[middle]) {
+                if passes(rawEntries[middle]) {
                     high = middle
                 } else {
                     low = middle + 1
@@ -71,6 +71,8 @@ public struct Autocomplete: Sendable {
 
     private let entries: Index
     private let contractionsWithoutApostrophe: Index
+    private let mainTrie: WordTrie
+    private let baseWordStartLetterWeights: LetterWeights
 
     /// Oldest first. Suggested newest first, ahead of the built-in list, and never corrected.
     public var userWords: [String] {
@@ -83,28 +85,64 @@ public struct Autocomplete: Sendable {
     private var userContractionsWithoutApostrophe: [Entry]
     private var userWordsByKey: [String: String]
     private var userContractionsByKey: [String: String]
+    private var userTrie: WordTrie
+    private var cachedWordStartWeights: [Character: Double]
+
+    /// Number of nodes in the built-in compact Trie.
+    public var trieNodeCount: Int { mainTrie.nodes.count }
+
+    /// Approximate resident memory of the built-in compact Trie arrays in bytes.
+    public var trieMemoryFootprintBytes: Int { mainTrie.memoryFootprintBytes }
+
+    /// Visual center of a QWERTY letter key in layout key-grid units, or `nil` for non-QWERTY characters.
+    public static func keyCenter(for character: Character) -> TouchPoint? {
+        SpatialKeyModel.keyCenter(for: character)
+    }
 
     /// - Parameter words: Most common first, with the capitals each is written with ("I", "Monday").
     public init(words: [String], userWords: [String] = [], autoCapitalizesWords: Bool = true) {
-        let entries = words.enumerated()
+        let entryList = words.enumerated()
             .map { Entry(key: Self.key(for: $0.element), word: $0.element, rank: $0.offset) }
-        self.entries = Index(entries)
-        contractionsWithoutApostrophe = Index(entries.compactMap {
+        let entriesIndex = Index(entryList)
+        let contractionsIndex = Index(entryList.compactMap {
             Self.contractionWithoutApostrophe(key: $0.key, word: $0.word, rank: $0.rank)
         })
+        self.entries = entriesIndex
+        self.contractionsWithoutApostrophe = contractionsIndex
+
+        let wordInputs = entriesIndex.rawEntries.enumerated().map { index, entry in
+            WordTrie.KeyInput(key: entry.key, index: Int32(index), rank: Int32(entry.rank))
+        }
+        let contractionInputs = contractionsIndex.rawEntries.enumerated().map { index, entry in
+            WordTrie.KeyInput(key: entry.key, index: Int32(index), rank: Int32(entry.rank))
+        }
+        self.mainTrie = WordTrie(sortedWords: wordInputs, sortedContractions: contractionInputs)
+
+        var startWeights = LetterWeights()
+        for entry in entriesIndex.rawEntries {
+            startWeights.add(Self.weight(ofRank: entry.rank), toLetterAt: 0, of: entry.key)
+        }
+        self.baseWordStartLetterWeights = startWeights
+
         self.userWords = userWords
         self.autoCapitalizesWords = autoCapitalizesWords
-        userKeys = []
-        userContractionsWithoutApostrophe = []
-        userWordsByKey = [:]
-        userContractionsByKey = [:]
+        self.userKeys = []
+        self.userContractionsWithoutApostrophe = []
+        self.userWordsByKey = [:]
+        self.userContractionsByKey = [:]
+        self.userTrie = .empty
+        self.cachedWordStartWeights = [:]
         updateUserIndexes()
     }
 
-    public func lookup(for contextBefore: String, limit: Int = 3) -> Lookup {
+    public func lookup(
+        for contextBefore: String,
+        limit: Int = 3,
+        touchPoints: [TouchPoint?] = []
+    ) -> Lookup {
         let typed = Self.partialWord(in: contextBefore)
         guard !typed.isEmpty else { return Lookup(suggestions: [], autocorrection: nil) }
-        let corrections = corrections(for: typed, in: contextBefore)
+        let corrections = corrections(for: typed, in: contextBefore, touchPoints: touchPoints)
         let autocorrection = Self.resolvedAutocorrection(
             from: corrections,
             for: typed,
@@ -125,11 +163,15 @@ public struct Autocomplete: Sendable {
     }
 
     /// The `autocorrection(for:)` replacement, user words, completions, then mistypings; never the word as typed.
-    public func suggestions(for contextBefore: String, limit: Int = 3) -> [String] {
+    public func suggestions(
+        for contextBefore: String,
+        limit: Int = 3,
+        touchPoints: [TouchPoint?] = []
+    ) -> [String] {
         guard limit > 0 else { return [] }
         let typed = Self.partialWord(in: contextBefore)
         guard !typed.isEmpty else { return [] }
-        let corrections = corrections(for: typed, in: contextBefore)
+        let corrections = corrections(for: typed, in: contextBefore, touchPoints: touchPoints)
         return Self.buildSuggestions(
             for: typed,
             corrections: corrections,
@@ -187,13 +229,23 @@ public struct Autocomplete: Sendable {
         return Array(suggestions.prefix(limit))
     }
 
-    /// Known words only get their listed capitals ("i" -> "I") or usual apostrophe ("cant" -> "can't");
-    /// others are replaced if likely mistyped, unless they look like a name or an unfinished word.
+    /// Known words only get their listed capitals ("i" -> "I"), usual apostrophe ("cant" -> "can't"),
+    /// or spatial boundary disambiguation when a touch landed close to a much more probable neighbor;
+    /// unknown words are replaced if likely mistyped, unless they look like a name or an unfinished word.
     /// Pass `isWordComplete: true` when the user commits a word (Space, Return, punctuation) to allow
     /// unknown words to autocorrect without being suppressed by longer dictionary prefixes.
-    public func autocorrection(for contextBefore: String, isWordComplete: Bool = false) -> String? {
+    public func autocorrection(
+        for contextBefore: String,
+        isWordComplete: Bool = false,
+        touchPoints: [TouchPoint?] = []
+    ) -> String? {
         let typed = Self.partialWord(in: contextBefore)
-        let corrections = corrections(for: typed, in: contextBefore, isWordComplete: isWordComplete)
+        let corrections = corrections(
+            for: typed,
+            in: contextBefore,
+            isWordComplete: isWordComplete,
+            touchPoints: touchPoints
+        )
         return Self.resolvedAutocorrection(
             from: corrections,
             for: typed,
@@ -211,34 +263,103 @@ public struct Autocomplete: Sendable {
         return Self.matchesIgnoringApostropheStyle(word, typed) ? nil : word
     }
 
-    public func nextCharacterWeights(for contextBefore: String) -> [Character: Double] {
+    public func nextCharacterWeights(
+        for contextBefore: String,
+        touchPoints: [TouchPoint?] = []
+    ) -> [Character: Double] {
         let typed = Self.partialWord(in: contextBefore)
-        guard !typed.isEmpty else { return [:] }
+        if typed.isEmpty {
+            return Self.isAtWordStart(in: contextBefore) ? cachedWordStartWeights : [:]
+        }
         let prefix = Self.key(for: typed)
-        let offset = prefix.utf8.count
-
         var weights = LetterWeights()
-        for entry in entries.entries(withPrefix: prefix) {
-            weights.add(Self.weight(ofRank: entry.rank), toLetterAt: offset, of: entry.key)
-        }
-        // Contractions also count apostrophe-less ("youl" -> "you'll"); before the apostrophe they counted above.
-        for entry in contractionsWithoutApostrophe.entries(withPrefix: prefix)
-        where entry.hasPassedApostrophe(atUTF8Offset: offset) {
-            weights.add(Self.weight(ofRank: entry.rank), toLetterAt: offset, of: entry.key)
-        }
-        for key in userKeys where key.hasPrefix(prefix) {
-            weights.add(Self.weight(ofRank: Self.userWordRank), toLetterAt: offset, of: key)
-        }
-        for entry in userContractionsWithoutApostrophe
-        where entry.hasPassedApostrophe(atUTF8Offset: offset) && entry.key.hasPrefix(prefix) {
-            weights.add(Self.weight(ofRank: entry.rank), toLetterAt: offset, of: entry.key)
+        addNextCharacterWeights(for: prefix, scale: 1.0, into: &weights)
+
+        // Error-tolerant spatial blending: when an early tap landed near a neighbor key's boundary
+        // (e.g. 'j' tapped near 'i'), also expand the likely continuations of the intended prefix
+        // ('t', 'n', 's' after "i") so the next tap doesn't fat-finger an unrecoverable key.
+        if touchPoints.count == typed.count, typed.count <= 3 {
+            let bytes = Array(prefix.utf8)
+            if bytes.count == typed.count, bytes.allSatisfy({ Self.plainLetters.contains($0) }) {
+                blendSpatialNeighborPrefixWeights(
+                    bytes: bytes,
+                    touches: touchPoints,
+                    into: &weights
+                )
+            }
         }
         return weights.normalized
     }
 
+    private func addNextCharacterWeights(for prefix: String, scale: Double, into weights: inout LetterWeights) {
+        let offset = prefix.utf8.count
+        for entry in entries.entries(withPrefix: prefix) {
+            weights.add(Self.weight(ofRank: entry.rank) * scale, toLetterAt: offset, of: entry.key)
+        }
+        // Contractions also count apostrophe-less ("youl" -> "you'll"); before the apostrophe they counted above.
+        for entry in contractionsWithoutApostrophe.entries(withPrefix: prefix)
+        where entry.hasPassedApostrophe(atUTF8Offset: offset) {
+            weights.add(Self.weight(ofRank: entry.rank) * scale, toLetterAt: offset, of: entry.key)
+        }
+        for key in userKeys where key.hasPrefix(prefix) {
+            weights.add(Self.weight(ofRank: Self.userWordRank) * scale, toLetterAt: offset, of: key)
+        }
+        for entry in userContractionsWithoutApostrophe
+        where entry.hasPassedApostrophe(atUTF8Offset: offset) && entry.key.hasPrefix(prefix) {
+            weights.add(Self.weight(ofRank: entry.rank) * scale, toLetterAt: offset, of: entry.key)
+        }
+    }
+
+    private func blendSpatialNeighborPrefixWeights(
+        bytes: [UInt8],
+        touches: [TouchPoint?],
+        into weights: inout LetterWeights
+    ) {
+        var hasBoundaryTouch = false
+        for pos in bytes.indices {
+            guard let touch = touches[pos],
+                  let typedIdx = SpatialKeyModel.letterIndex(for: bytes[pos])
+            else { continue }
+            for c in 0..<SpatialKeyModel.letterCount where c != typedIdx {
+                if SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c)
+                    < SpatialKeyModel.realWordBoundaryMaxDistance {
+                    hasBoundaryTouch = true
+                    break
+                }
+            }
+            if hasBoundaryTouch { break }
+        }
+        guard hasBoundaryTouch else { return }
+
+        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches)
+        var candidate = bytes
+        for pos in bytes.indices {
+            guard let touch = touches[pos],
+                  let typedIdx = SpatialKeyModel.letterIndex(for: bytes[pos])
+            else { continue }
+            let original = bytes[pos]
+            for c in 0..<SpatialKeyModel.letterCount where c != typedIdx {
+                guard SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c)
+                    < SpatialKeyModel.realWordBoundaryMaxDistance
+                else { continue }
+                candidate[pos] = SpatialKeyModel.asciiLowerA + UInt8(c)
+                guard mainTrie.node(for: candidate) != nil else { continue }
+                let delta = costTable.pureDelta(at: pos, forLetterIndex: c)
+                let spatialScale = exp(-delta) * 0.5
+                guard spatialScale > 0.05 else { continue }
+                let altPrefix = String(decoding: candidate, as: UTF8.self)
+                addNextCharacterWeights(for: altPrefix, scale: spatialScale, into: &weights)
+            }
+            candidate[pos] = original
+        }
+    }
+
     public func contains(_ word: String) -> Bool {
         let key = Self.key(for: word)
-        return !entries.entries(for: key).isEmpty || userWord(matching: key) != nil
+        if let nodeID = mainTrie.node(for: key), mainTrie.nodes[Int(nodeID)].bestWordIndex >= 0 {
+            return true
+        }
+        return userWord(matching: key) != nil
     }
 
     @discardableResult
@@ -271,6 +392,14 @@ public struct Autocomplete: Sendable {
         return contextBefore[wordStart...].drop(while: { apostrophes.contains($0) })
     }
 
+    /// True when the cursor sits at the beginning of a new word (empty text, after whitespace, or after
+    /// standalone opening punctuation), and false after digits/symbols/identifiers like `"th1"` or `"user_"`.
+    private static func isAtWordStart(in contextBefore: String) -> Bool {
+        let end = contextBefore.lastIndex { !openingPunctuation.contains($0) }
+            .map(contextBefore.index(after:)) ?? contextBefore.startIndex
+        return contextBefore[..<end].last?.isWhitespace ?? true
+    }
+
     /// `token` without surrounding punctuation; nil for single letters and non-words like "mp3" or "e.g".
     private static func plainWord(in token: Substring) -> String? {
         let isLetterOrNumber = { (character: Character) in character.isLetter || character.isNumber }
@@ -291,6 +420,24 @@ public struct Autocomplete: Sendable {
         userContractionsByKey = Dictionary(
             userContractionsWithoutApostrophe.map { ($0.key, $0.word) }
         ) { _, newer in newer }
+
+        if userKeys.isEmpty {
+            userTrie = .empty
+        } else {
+            let sortedWordInputs = userKeys.enumerated()
+                .map { WordTrie.KeyInput(key: $0.element, index: Int32($0.offset), rank: Int32(Self.userWordRank)) }
+                .sorted { $0.key < $1.key }
+            let sortedContractionInputs = userContractionsWithoutApostrophe.enumerated()
+                .map { WordTrie.KeyInput(key: $0.element.key, index: Int32($0.offset), rank: Int32($0.element.rank)) }
+                .sorted { $0.key < $1.key }
+            userTrie = WordTrie(sortedWords: sortedWordInputs, sortedContractions: sortedContractionInputs)
+        }
+
+        var startWeights = baseWordStartLetterWeights
+        for key in userKeys {
+            startWeights.add(Self.weight(ofRank: Self.userWordRank), toLetterAt: 0, of: key)
+        }
+        cachedWordStartWeights = startWeights.normalizedScaled(by: Self.wordStartWeightScale)
     }
 
     private static func contractionWithoutApostrophe(key: String, word: String, rank: Int) -> Entry? {
@@ -385,9 +532,6 @@ public struct Autocomplete: Sendable {
         key(for: word)
     }
 
-    private static let plainVowels: Set<UInt8> = [
-        UInt8(ascii: "a"), UInt8(ascii: "e"), UInt8(ascii: "i"), UInt8(ascii: "o"), UInt8(ascii: "u"),
-    ]
     private static let bottomRowSpaceNeighbors: Set<UInt8> = [
         UInt8(ascii: "c"), UInt8(ascii: "v"), UInt8(ascii: "b"), UInt8(ascii: "n"), UInt8(ascii: "m"),
     ]
@@ -395,14 +539,17 @@ public struct Autocomplete: Sendable {
     private static let apostrophes: Set<Character> = ["'", "’"]
     private static let openingPunctuation: Set<Character> = ["\"", "'", "(", "[", "{", "“", "‘"]
     private static let apostrophe = UInt8(ascii: "'")
-    private static let plainLetters = UInt8(ascii: "a")...UInt8(ascii: "z")
+    private static let plainLetters = SpatialKeyModel.plainLetters
 
     /// Ranked with the common words, since the user went out of their way to add it.
     private static let userWordRank = 50
     private static let rankSmoothingOffset = 10
     private static let contractionDominanceRatio = 10
-    /// Keys side by side are 1 apart; keys in neighboring rows a little more, as rows are staggered.
-    private static let adjacentKeyMaxDistance = 1.2
+    /// Conservative scaling for word-start initial-letter weights so anchored hit-target resizing gently
+    /// helps frequent starters (t, a, s, i, w, o) while keeping rare starters (j, z, q, x) easy to hit.
+    static let wordStartWeightScale = 0.20
+    /// Fallback adjacency radius for no-touch 2-letter / rare-word overrides (preserving Phase 1 slang safety).
+    private static let fallbackAdjacentKeyMaxDistance = 1.2
 }
 
 extension Autocomplete {
@@ -411,7 +558,7 @@ extension Autocomplete {
     }
 
     /// a–z dominate and one letter starts thousands of words, so they get an array, not a dictionary.
-    private struct LetterWeights {
+    private struct LetterWeights: Sendable {
         private var plain = [Double](repeating: 0, count: Autocomplete.plainLetters.count)
         private var other: [Character: Double] = [:]
 
@@ -428,12 +575,18 @@ extension Autocomplete {
         }
 
         var normalized: [Character: Double] {
+            normalizedScaled(by: 1.0)
+        }
+
+        func normalizedScaled(by scale: Double) -> [Character: Double] {
             var weights = other
             for (letter, weight) in zip(Autocomplete.plainLetters, plain) where weight > 0 {
                 weights[Character(UnicodeScalar(letter))] = weight
             }
             let total = weights.values.reduce(0, +)
-            return weights.mapValues { $0 / total }
+            guard total > 0 else { return [:] }
+            let factor = scale / total
+            return weights.mapValues { $0 * factor }
         }
     }
 }
@@ -464,11 +617,10 @@ extension Autocomplete {
         static let edgeExtraLetter = 1.80
         /// Keeps slang like "ofc" from becoming "of".
         static let shortWordTrailingExtraLetterPenalty = 0.4
-        static let wrongLetterPerKey = 0.7
-        static let wrongLetterMax = 1.8
-        /// Vowel confusion ("fuld" -> "fold", "definately" -> "definitely") spans wider key distances.
-        static let wrongVowelMax = 1.05
         static let firstLetterPenalty = 0.2
+        /// Prior penalty when stacking a second independent non-repeated mistake, so a 2-edit rewrite
+        /// (e.g. "fuld" -> "could") does not outrank a clean 1-edit fix ("fold") without spatial evidence.
+        static let secondMistakePenalty = 0.25
         /// Small, so a contraction ranks just behind an otherwise equally likely plain word.
         static let missingApostrophe = 0.05
         static let unfinishedWordPenalty = 0.1
@@ -477,8 +629,18 @@ extension Autocomplete {
         static let strongSingleWordMaxScore = 2.20
         static let rarityPerTenfold = 0.44
 
-        static func rarity(ofRank rank: Int) -> Double {
+        /// Small precomputed rarity table for ranks 0..<1024 to eliminate log10 calls on hot Trie nodes.
+        private static let rarityCacheCount = 1024
+        private static let rarityCache: [Double] = (0..<rarityCacheCount).map { rank in
             rarityPerTenfold * log10(Double(rank + rankSmoothingOffset))
+        }
+
+        @inline(__always)
+        static func rarity(ofRank rank: Int) -> Double {
+            if rank >= 0 && rank < rarityCacheCount {
+                return rarityCache[rank]
+            }
+            return rarityPerTenfold * log10(Double(rank + rankSmoothingOffset))
         }
 
         static func maxScore(forLength length: Int) -> Double {
@@ -494,18 +656,19 @@ extension Autocomplete {
     private static let minLengthForOneMistake = 3
     private static let minLengthForTwoMistakes = 4
     private static let maxLengthForTwoMistakes = 16
+    private static let beamWidth = 96
     private static let autoReplaceMaxRank = 12_000
     /// Listed 2-letter entries rarer than this (e.g. "mu", "ti", "om", "kt", "kn") yield to an adjacent-key
-    /// ultra-common 2-letter word ("my", "to", "on", "it", "in") when typed lowercase.
+    /// ultra-common 2-letter word ("my", "to", "on", "it", "in") when typed lowercase without touch points.
     private static let rareTwoLetterOverrideMinRank = 7_500
     /// Capitalized 2-letter symbols between 5,000 and 7,500 (e.g. "Os", "Tl") also yield when overwhelmingly
-    /// dominated by an adjacent-key top-45 word ("is", "to").
+    /// dominated by an adjacent-key top-45 word ("is", "to") without touch points.
     private static let rareCapitalizedTwoLetterOverrideMinRank = 5_000
     private static let rareTwoLetterDominanceRatio = 500
     private static let twoLetterMaxTargetRank = 45
     private static let twoLetterMaxScore = 1.60
     /// Ultra-rare listed 3–4 letter entries (e.g. "ans", "fir", "nit", "mot", "tine") yield to a top-100
-    /// adjacent-key word ("and", "for", "not", "time") when overwhelmingly dominated.
+    /// adjacent-key word ("and", "for", "not", "time") when typed without touch coordinates.
     private static let rareShortWordOverrideMinRank = 14_000
     private static let rareShortWordMaxTargetRank = 100
     private static let rareShortWordDominanceRatio = 600
@@ -525,7 +688,8 @@ extension Autocomplete {
     private func corrections(
         for typed: Substring,
         in contextBefore: String,
-        isWordComplete: Bool = false
+        isWordComplete: Bool = false,
+        touchPoints: [TouchPoint?] = []
     ) -> Corrections {
         guard !typed.isEmpty, Self.isStandaloneWord(typed, in: contextBefore) else { return .none }
         let key = Self.key(for: typed)
@@ -535,6 +699,9 @@ extension Autocomplete {
             return Corrections(words: [userContraction], replaceTyped: true)
         }
 
+        let alignedTouches: [TouchPoint?] = touchPoints.count == typed.count ? touchPoints : []
+        let hasRealTouches = alignedTouches.contains(where: { $0 != nil })
+
         let listed = entries.entries(for: key)
         if let plain = listed.min(by: { $0.rank < $1.rank }) {
             // "cant" -> "can't", but not "well" or "its".
@@ -542,18 +709,31 @@ extension Autocomplete {
                plain.rank >= Self.contractionDominanceRatio * max(contraction.rank, 1) {
                 return Corrections(words: [contraction.word], replaceTyped: true)
             }
-            if key.count == 2,
-               let twoLetter = twoLetterCorrection(
-                   for: key,
-                   typed: typed,
-                   in: contextBefore,
-                   overriding: plain
-               ) {
-                return twoLetter
-            }
-            if (key.count == 3 || key.count == 4), plain.rank >= Self.rareShortWordOverrideMinRank,
-               let rareOverride = rareShortWordOverride(for: key, plain: plain, typed: typed, in: contextBefore) {
-                return rareOverride
+            if hasRealTouches {
+                if let spatialRealWord = spatialRealWordCorrection(
+                    for: key,
+                    plain: plain,
+                    typed: typed,
+                    in: contextBefore,
+                    touches: alignedTouches
+                ) {
+                    return spatialRealWord
+                }
+            } else {
+                if key.count == 2,
+                   let twoLetter = twoLetterCorrection(
+                       for: key,
+                       typed: typed,
+                       in: contextBefore,
+                       touches: [],
+                       overriding: plain
+                   ) {
+                    return twoLetter
+                }
+                if (key.count == 3 || key.count == 4), plain.rank >= Self.rareShortWordOverrideMinRank,
+                   let rareOverride = rareShortWordOverride(for: key, plain: plain, typed: typed, in: contextBefore) {
+                    return rareOverride
+                }
             }
             // Give typed "i" its listed capitals, except for all-caps listings ("OK" is often typed
             // lowercase), words too rare for their length ("Np"), and likely prefixes ("Th").
@@ -569,19 +749,30 @@ extension Autocomplete {
             }
             return .none
         }
+
         let typedHasCapital = typed.contains(where: \.isUppercase)
         if let contraction = contractionsWithoutApostrophe.mostCommon(for: key),
            Cost.missingApostrophe + Cost.rarity(ofRank: contraction.rank) <= Cost.maxScore(forLength: key.count),
            typedHasCapital || !Self.isMultiLetterAllCaps(contraction.word.prefix { !Self.apostrophes.contains($0) }) {
             return Corrections(words: [contraction.word], replaceTyped: true)
         }
-        if key.count == 2, let twoLetter = twoLetterCorrection(for: key, typed: typed, in: contextBefore) {
+        if key.count == 2,
+           let twoLetter = twoLetterCorrection(
+               for: key,
+               typed: typed,
+               in: contextBefore,
+               touches: alignedTouches
+           ) {
             return twoLetter
         }
 
         let rawUnfinishedWordScore = unfinishedWordScore(for: key)
         let prefixSuppressionScore = isWordComplete ? .infinity : rawUnfinishedWordScore
-        let nearby = nearbyWords(to: key, allowingTwoMistakes: prefixSuppressionScore == .infinity)
+        let nearby = beamSearchCorrections(
+            for: key,
+            touches: alignedTouches,
+            allowingTwoMistakes: prefixSuppressionScore == .infinity
+        )
         let hasDeliberateCapital = Self.hasDeliberateCapital(typed, in: contextBefore)
 
         func canAutoReplace(_ candidate: Correction) -> Bool {
@@ -612,63 +803,568 @@ extension Autocomplete {
 
     /// How unlikely `key` is to be a prefix rather than a mistake, scored like corrections, so "hel"
     /// is left for "help" while "teh" still becomes "the" despite "Tehran". Infinite if it starts nothing.
+    /// Runs in O(L) via precomputed Trie extension ranks.
     private func unfinishedWordScore(for key: String) -> Double {
-        var rank = entries.mostCommon(extending: key)?.rank
-        if userKeys.contains(where: { $0 != key && $0.hasPrefix(key) }) {
-            rank = min(rank ?? .max, Self.userWordRank)
+        var rank = mainTrie.bestWordExtensionRank(for: key)
+        if !userTrie.isEmpty, let userRank = userTrie.bestWordExtensionRank(for: key) {
+            rank = min(rank ?? .max, userRank)
         }
         return rank.map { Cost.unfinishedWordPenalty + Cost.rarity(ofRank: $0) } ?? .infinity
     }
 
-    private func nearbyWords(to key: String, allowingTwoMistakes: Bool) -> [Correction] {
+    /// Real-word spatial boundary disambiguation: when a valid dictionary word was tapped with at least
+    /// one touch landing near a neighbor key's boundary (`distance < 0.85u`), compares the typed word
+    /// against equal-length dictionary words under the exact 2D Bivariate Gaussian noisy-channel score.
+    /// Dead-center taps stay ≥ 1.0u from neighbor centers and are never overwritten.
+    private func spatialRealWordCorrection(
+        for key: String,
+        plain: Entry,
+        typed: Substring,
+        in contextBefore: String,
+        touches: [TouchPoint?]
+    ) -> Corrections? {
+        guard !Self.isMultiLetterAllCaps(typed), !Self.hasDeliberateCapital(typed, in: contextBefore) else {
+            return nil
+        }
+        let bytes = Array(key.utf8)
+        let length = bytes.count
+        guard length >= 2, bytes.allSatisfy({ Self.plainLetters.contains($0) }) else { return nil }
+
+        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches)
+        guard costTable.hasTouchPoints else { return nil }
+
+        var typedSpatialCost = 0.0
+        for pos in 0..<length {
+            if let idx = SpatialKeyModel.letterIndex(for: bytes[pos]) {
+                typedSpatialCost += costTable.pureDelta(at: pos, forLetterIndex: idx)
+            }
+        }
+        let typedTotalScore = typedSpatialCost + Cost.rarity(ofRank: plain.rank)
+
+        // Precompute which candidate letters are within boundary reach at each position.
+        // Dead-center taps admit only the typed letter itself, making the search a trivial 1-path walk.
+        var anyBoundaryAlternative = false
+        var boundaryMasks = [UInt32](repeating: 0, count: length)
+        for pos in 0..<length {
+            guard let typedIdx = SpatialKeyModel.letterIndex(for: bytes[pos]) else { return nil }
+            var mask: UInt32 = 1 << UInt32(typedIdx)
+            if let touch = touches[pos] {
+                for c in 0..<SpatialKeyModel.letterCount where c != typedIdx {
+                    if SpatialKeyModel.normalizedDistance(touch: touch, letterIndex: c)
+                        < SpatialKeyModel.realWordBoundaryMaxDistance {
+                        mask |= (1 << UInt32(c))
+                        anyBoundaryAlternative = true
+                    }
+                }
+            }
+            boundaryMasks[pos] = mask
+        }
+        guard anyBoundaryAlternative else { return nil }
+
+        let typedHasCapital = typed.contains(where: \.isUppercase)
+        let maxTargetRank = length == 2 ? Self.twoLetterMaxTargetRank : Self.autoReplaceMaxRank
+        var best: Correction?
+
+        func dfs(nodeID: UInt32, depth: Int, spatialCost: Double, differed: Bool) {
+            if depth == length {
+                guard differed else { return }
+                let wordIdx = mainTrie.nodes[Int(nodeID)].bestWordIndex
+                guard wordIdx >= 0 else { return }
+                let entry = entries.rawEntries[Int(wordIdx)]
+                guard entry.rank < maxTargetRank else { return }
+                if !typedHasCapital && entry.word.contains(where: \.isUppercase) { return }
+                let totalScore = spatialCost + Cost.rarity(ofRank: entry.rank)
+                guard totalScore < typedTotalScore else { return }
+                if best == nil || (totalScore, entry.word) < (best!.score, best!.word) {
+                    best = Correction(word: entry.word, score: totalScore, rank: entry.rank, isUserWord: false)
+                }
+                return
+            }
+
+            let node = mainTrie.nodes[Int(nodeID)]
+            let start = Int(node.edgeStart)
+            let end = start + Int(node.edgeCount)
+            let mask = boundaryMasks[depth]
+            let typedByte = bytes[depth]
+            let cutoff = best?.score ?? typedTotalScore
+
+            for edgeIndex in start..<end {
+                let edgeByte = mainTrie.edgeLabels[edgeIndex]
+                guard let letterIdx = SpatialKeyModel.letterIndex(for: edgeByte),
+                      (mask & (1 << UInt32(letterIdx))) != 0
+                else { continue }
+                let childID = mainTrie.edgeTargets[edgeIndex]
+                let childSubtreeRank = mainTrie.nodes[Int(childID)].bestSubtreeRank
+                guard childSubtreeRank < maxTargetRank else { continue }
+                let nextSpatial = spatialCost + costTable.pureDelta(at: depth, forLetterIndex: letterIdx)
+                guard nextSpatial + Cost.rarity(ofRank: Int(childSubtreeRank)) < cutoff else { continue }
+                dfs(
+                    nodeID: childID,
+                    depth: depth + 1,
+                    spatialCost: nextSpatial,
+                    differed: differed || edgeByte != typedByte
+                )
+            }
+        }
+
+        dfs(nodeID: 0, depth: 0, spatialCost: 0, differed: false)
+        guard let best else { return nil }
+        return Corrections(words: [best.word], replaceTyped: true)
+    }
+
+    // MARK: - Compact Trie Spatial Beam Search
+
+    private struct BeamState {
+        var node: UInt32
+        var cost: Double
+        var lowerBound: Double
+        var editCount: UInt8
+        var lastMatchedByte: UInt8
+        var lastSubstitutedFrom: UInt8
+        var pendingSwapByte: UInt8
+        var pendingSwapTouchPos: Int8
+    }
+
+    private func beamSearchCorrections(
+        for key: String,
+        touches: [TouchPoint?],
+        allowingTwoMistakes: Bool
+    ) -> [Correction] {
         let typed = Array(key.utf8)
-        guard typed.count >= Self.minLengthForOneMistake,
+        let length = typed.count
+        guard length >= Self.minLengthForOneMistake,
               typed.allSatisfy({ Self.plainLetters.contains($0) || $0 == Self.apostrophe })
         else { return [] }
 
-        let maxScore = Cost.maxScore(forLength: typed.count)
+        let maxScore = Cost.maxScore(forLength: length)
+        let maxEdits: UInt8 = (allowingTwoMistakes
+            && length >= Self.minLengthForTwoMistakes
+            && length <= Self.maxLengthForTwoMistakes) ? 2 : 1
+        let costTable = SpatialKeyModel.WordCostTable(typed: typed, touches: touches)
+
         var candidates: [String: (score: Double, rank: Int, isUserWord: Bool)] = [:]
-        func consider(_ candidate: [UInt8], cost: Double) {
-            func record(_ word: String, rank: Int, isUserWord: Bool, extraCost: Double = 0) {
-                let score = cost + extraCost + Cost.rarity(ofRank: rank)
-                if score <= maxScore, score < candidates[word]?.score ?? .infinity {
-                    candidates[word] = (score, rank, isUserWord)
-                }
-            }
-            let bestPossibleScore = cost + Cost.rarity(ofRank: 0)
-            guard bestPossibleScore <= maxScore else { return }
-            let key = String(decoding: candidate, as: UTF8.self)
-            if let entry = entries.mostCommon(for: key) {
-                record(entry.word, rank: entry.rank, isUserWord: false)
-            }
-            if let entry = contractionsWithoutApostrophe.mostCommon(for: key) {
-                record(entry.word, rank: entry.rank, isUserWord: false, extraCost: Cost.missingApostrophe)
-            }
-            if let userWord = userWordsByKey[key] {
-                record(userWord, rank: Self.userWordRank, isUserWord: true)
-            }
-            if let userContraction = userContractionsByKey[key] {
-                record(userContraction, rank: Self.userWordRank, isUserWord: true, extraCost: Cost.missingApostrophe)
-            }
+
+        func record(_ word: String, rank: Int, isUserWord: Bool, score: Double) {
+            guard score <= maxScore else { return }
+            if let existing = candidates[word], existing.score <= score { return }
+            candidates[word] = (score, rank, isUserWord)
         }
 
-        Self.forEachMistake(in: typed, consider)
-        if candidates.isEmpty, allowingTwoMistakes,
-           typed.count >= Self.minLengthForTwoMistakes,
-           typed.count <= Self.maxLengthForTwoMistakes {
-            Self.forEachPairOfMistakes(in: typed, consider)
+        runBeamSearch(
+            on: mainTrie,
+            typed: typed,
+            touches: touches,
+            costTable: costTable,
+            maxScore: maxScore,
+            maxEdits: maxEdits,
+            resolveWord: { idx in
+                let entry = entries.rawEntries[Int(idx)]
+                return (entry.word, entry.rank, false)
+            },
+            resolveContraction: { idx in
+                let entry = contractionsWithoutApostrophe.rawEntries[Int(idx)]
+                return (entry.word, entry.rank, false)
+            },
+            record: record
+        )
+
+        if !userTrie.isEmpty {
+            runBeamSearch(
+                on: userTrie,
+                typed: typed,
+                touches: touches,
+                costTable: costTable,
+                maxScore: maxScore,
+                maxEdits: maxEdits,
+                resolveWord: { idx in
+                    (userWords[Int(idx)], Self.userWordRank, true)
+                },
+                resolveContraction: { idx in
+                    let entry = userContractionsWithoutApostrophe[Int(idx)]
+                    return (entry.word, entry.rank, true)
+                },
+                record: record
+            )
         }
+
         return candidates.map {
             Correction(word: $0.key, score: $0.value.score, rank: $0.value.rank, isUserWord: $0.value.isUserWord)
         }
-            .sorted { ($0.score, $0.word) < ($1.score, $1.word) }
+        .sorted { ($0.score, $0.word) < ($1.score, $1.word) }
     }
 
-    /// Adjacent-key single-letter slips on the commonest 2-letter words ("jt" -> "it", "mu" -> "my", "tk" -> "to").
+    private func runBeamSearch(
+        on trie: WordTrie,
+        typed: [UInt8],
+        touches: [TouchPoint?],
+        costTable: SpatialKeyModel.WordCostTable,
+        maxScore: Double,
+        maxEdits: UInt8,
+        resolveWord: (Int32) -> (word: String, rank: Int, isUserWord: Bool),
+        resolveContraction: (Int32) -> (word: String, rank: Int, isUserWord: Bool),
+        record: (_ word: String, _ rank: Int, _ isUserWord: Bool, _ score: Double) -> Void
+    ) {
+        guard !trie.isEmpty else { return }
+        let nodes = trie.nodes
+        let edgeLabels = trie.edgeLabels
+        let edgeTargets = trie.edgeTargets
+        let length = typed.count
+
+        let rootSubtreeRank = nodes[0].bestSubtreeRank
+        guard rootSubtreeRank != Int32.max else { return }
+        let rootLowerBound = Cost.rarity(ofRank: Int(rootSubtreeRank))
+        guard rootLowerBound <= maxScore else { return }
+
+        var currentBeam: [BeamState] = []
+        currentBeam.reserveCapacity(Self.beamWidth * 2)
+        var nextBeam: [BeamState] = []
+        nextBeam.reserveCapacity(Self.beamWidth * 4)
+        var seenKeys: Set<UInt64> = []
+        seenKeys.reserveCapacity(Self.beamWidth * 2)
+
+        currentBeam.append(BeamState(
+            node: 0,
+            cost: 0,
+            lowerBound: rootLowerBound,
+            editCount: 0,
+            lastMatchedByte: 0,
+            lastSubstitutedFrom: 0,
+            pendingSwapByte: 0,
+            pendingSwapTouchPos: -1
+        ))
+
+        @inline(__always)
+        func tryAppend(
+            into buffer: inout [BeamState],
+            node: UInt32,
+            cost: Double,
+            editCount: UInt8,
+            lastMatchedByte: UInt8,
+            lastSubstitutedFrom: UInt8,
+            pendingSwapByte: UInt8,
+            pendingSwapTouchPos: Int8
+        ) {
+            let subRank = nodes[Int(node)].bestSubtreeRank
+            guard subRank != Int32.max else { return }
+            let lb = cost + Cost.rarity(ofRank: Int(subRank))
+            guard lb <= maxScore else { return }
+            buffer.append(BeamState(
+                node: node,
+                cost: cost,
+                lowerBound: lb,
+                editCount: editCount,
+                lastMatchedByte: lastMatchedByte,
+                lastSubstitutedFrom: lastSubstitutedFrom,
+                pendingSwapByte: pendingSwapByte,
+                pendingSwapTouchPos: pendingSwapTouchPos
+            ))
+        }
+
+        func expandInsertions(at position: Int, into beam: inout [BeamState]) {
+            let baseCount = beam.count
+            for idx in 0..<baseCount {
+                let state = beam[idx]
+                guard state.pendingSwapByte == 0, state.editCount < maxEdits else { continue }
+                let node = nodes[Int(state.node)]
+                let start = Int(node.edgeStart)
+                let end = start + Int(node.edgeCount)
+                for edgeIdx in start..<end {
+                    let edgeByte = edgeLabels[edgeIdx]
+                    guard Self.plainLetters.contains(edgeByte) else { continue }
+                    guard position == 0 || typed[position - 1] != edgeByte else { continue }
+                    let isRepeated = position < length && typed[position] == edgeByte
+                    let secondPenalty = (!isRepeated && state.editCount >= 1) ? Cost.secondMistakePenalty : 0
+                    let insCost = isRepeated
+                        ? Cost.repeatedLetter
+                        : Cost.missingLetter + Self.firstLetterPenalty(at: position) + secondPenalty
+                    tryAppend(
+                        into: &beam,
+                        node: edgeTargets[edgeIdx],
+                        cost: state.cost + insCost,
+                        editCount: state.editCount + 1,
+                        lastMatchedByte: edgeByte,
+                        lastSubstitutedFrom: 0,
+                        pendingSwapByte: 0,
+                        pendingSwapTouchPos: -1
+                    )
+                }
+            }
+        }
+
+        func prune(_ states: inout [BeamState]) {
+            guard states.count > 1 else { return }
+            states.sort { lhs, rhs in
+                if lhs.lowerBound != rhs.lowerBound { return lhs.lowerBound < rhs.lowerBound }
+                return lhs.editCount < rhs.editCount
+            }
+            seenKeys.removeAll(keepingCapacity: true)
+            var writeIndex = 0
+            for readIndex in 0..<states.count {
+                let state = states[readIndex]
+                // Because `lowerBound = cost + rarity(node.bestSubtreeRank)`, for the same `(node, pendingSwapByte)`
+                // the earliest entry in sorted order has the lowest cost. Keep distinct `(node, pendingSwapByte, editCount)`
+                // up to `beamWidth` so a lower-edit-count path can still survive alongside a cheaper higher-edit path.
+                let key = (UInt64(state.node) << 16)
+                    | (UInt64(state.pendingSwapByte) << 8)
+                    | UInt64(state.editCount)
+                if seenKeys.insert(key).inserted {
+                    states[writeIndex] = state
+                    writeIndex += 1
+                    if writeIndex == Self.beamWidth { break }
+                }
+            }
+            if writeIndex < states.count {
+                states.removeSubrange(writeIndex...)
+            }
+        }
+
+        for i in 0..<length {
+            expandInsertions(at: i, into: &currentBeam)
+            nextBeam.removeAll(keepingCapacity: true)
+
+            let ch = typed[i]
+            let chIdx = SpatialKeyModel.letterIndex(for: ch)
+
+            // Precompute deletion cost for typed[i] once per step.
+            let canDeleteAtI = (i == 0 || ch != typed[i - 1])
+            let isRepeatedDeletionAtI = canDeleteAtI && i + 1 < length && ch == typed[i + 1]
+            // Deleting inside a 3+ run ("soooo", "helllo") is only allowed as a single-edit fix ("helllo" -> "hello"),
+            // never combined with a second mistake ("soooo" -> "solo").
+            let isLongRunDeletionAtI = isRepeatedDeletionAtI && i + 2 < length && ch == typed[i + 2]
+            let deletionCostAtI: Double = {
+                guard canDeleteAtI else { return .infinity }
+                let baseCost: Double
+                if isRepeatedDeletionAtI {
+                    baseCost = Cost.repeatedLetter
+                } else {
+                    let nearPrevious = i > 0 && Self.isAdjacentForDeletion(
+                        deletedByte: ch,
+                        deletedTouch: i < touches.count ? touches[i] : nil,
+                        neighborByte: typed[i - 1]
+                    )
+                    let nearNext = i + 1 < length && Self.isAdjacentForDeletion(
+                        deletedByte: ch,
+                        deletedTouch: i < touches.count ? touches[i] : nil,
+                        neighborByte: typed[i + 1]
+                    )
+                    if nearPrevious || nearNext {
+                        let shortTrailing = length <= Self.minLengthForOneMistake && i == length - 1
+                            ? Cost.shortWordTrailingExtraLetterPenalty : 0
+                        baseCost = Cost.adjacentExtraLetter + shortTrailing
+                    } else {
+                        let isEdge = i == 0 || i == length - 1
+                        baseCost = isEdge ? Cost.edgeExtraLetter : Cost.interiorExtraLetter
+                    }
+                }
+                return baseCost + Self.firstLetterPenalty(at: i)
+            }()
+
+            let canStartSwap = (i + 1 < length && ch != typed[i + 1])
+            let nextCh: UInt8 = canStartSwap ? typed[i + 1] : 0
+            let nextChIdx: Int? = canStartSwap ? SpatialKeyModel.letterIndex(for: nextCh) : nil
+
+            for state in currentBeam {
+                let node = nodes[Int(state.node)]
+                let edgeStart = Int(node.edgeStart)
+                let edgeEnd = edgeStart + Int(node.edgeCount)
+
+                // 1. Complete an in-progress transposition from step i - 1.
+                if state.pendingSwapByte != 0 {
+                    let expectedByte = state.pendingSwapByte
+                    let expectedIdx = SpatialKeyModel.letterIndex(for: expectedByte)
+                    let touchPos = Int(state.pendingSwapTouchPos)
+                    for edgeIdx in edgeStart..<edgeEnd {
+                        let edgeByte = edgeLabels[edgeIdx]
+                        let childNode = edgeTargets[edgeIdx]
+                        if edgeByte == expectedByte {
+                            let selfCost = (costTable.hasTouchPoints && expectedIdx != nil && touchPos >= 0)
+                                ? costTable.beamCost(at: touchPos, forLetterIndex: expectedIdx!)
+                                : 0
+                            tryAppend(
+                                into: &nextBeam,
+                                node: childNode,
+                                cost: state.cost + selfCost,
+                                editCount: state.editCount,
+                                lastMatchedByte: edgeByte,
+                                lastSubstitutedFrom: 0,
+                                pendingSwapByte: 0,
+                                pendingSwapTouchPos: -1
+                            )
+                        } else if state.editCount < maxEdits,
+                                  expectedIdx != nil,
+                                  touchPos >= 0,
+                                  let eIdx = SpatialKeyModel.letterIndex(for: edgeByte) {
+                            let secondPenalty = state.editCount >= 1 ? Cost.secondMistakePenalty : 0
+                            let subCost = costTable.beamCost(at: touchPos, forLetterIndex: eIdx)
+                                + Self.firstLetterPenalty(at: touchPos)
+                                + secondPenalty
+                            tryAppend(
+                                into: &nextBeam,
+                                node: childNode,
+                                cost: state.cost + subCost,
+                                editCount: state.editCount + 1,
+                                lastMatchedByte: edgeByte,
+                                lastSubstitutedFrom: 0,
+                                pendingSwapByte: 0,
+                                pendingSwapTouchPos: -1
+                            )
+                        }
+                    }
+                    continue
+                }
+
+                // 2. Exact match or spatial substitution (consuming typed[i]).
+                for edgeIdx in edgeStart..<edgeEnd {
+                    let edgeByte = edgeLabels[edgeIdx]
+                    let childNode = edgeTargets[edgeIdx]
+                    if edgeByte == ch {
+                        let selfCost = (costTable.hasTouchPoints && chIdx != nil)
+                            ? costTable.beamCost(at: i, forLetterIndex: chIdx!)
+                            : 0
+                        tryAppend(
+                            into: &nextBeam,
+                            node: childNode,
+                            cost: state.cost + selfCost,
+                            editCount: state.editCount,
+                            lastMatchedByte: edgeByte,
+                            lastSubstitutedFrom: 0,
+                            pendingSwapByte: 0,
+                            pendingSwapTouchPos: -1
+                        )
+                    } else if state.editCount < maxEdits,
+                              chIdx != nil,
+                              let eIdx = SpatialKeyModel.letterIndex(for: edgeByte) {
+                        // Exact doubled letter on the wrong key ("gppd" -> "good") is one slip made twice;
+                        // longer runs like "brrr" are deliberate and pay full substitution cost.
+                        let isDoubledSameSlip = i > 0
+                            && ch == typed[i - 1]
+                            && edgeByte == state.lastMatchedByte
+                            && state.lastSubstitutedFrom == ch
+                            && (i < 2 || typed[i - 2] != ch)
+                            && (i + 1 == length || typed[i + 1] != ch)
+                        let secondPenalty = (!isDoubledSameSlip && state.editCount >= 1) ? Cost.secondMistakePenalty : 0
+                        let subCost = isDoubledSameSlip
+                            ? Cost.repeatedLetter
+                            : costTable.beamCost(at: i, forLetterIndex: eIdx) + Self.firstLetterPenalty(at: i) + secondPenalty
+                        tryAppend(
+                            into: &nextBeam,
+                            node: childNode,
+                            cost: state.cost + subCost,
+                            editCount: state.editCount + 1,
+                            lastMatchedByte: edgeByte,
+                            lastSubstitutedFrom: ch,
+                            pendingSwapByte: 0,
+                            pendingSwapTouchPos: -1
+                        )
+                    }
+                }
+
+                // 3. Deletion (skip extra typed letter typed[i]).
+                if canDeleteAtI, state.editCount < maxEdits {
+                    if !isLongRunDeletionAtI || state.editCount == 0 {
+                        let secondPenalty = (!isRepeatedDeletionAtI && state.editCount >= 1) ? Cost.secondMistakePenalty : 0
+                        let newEdits = isLongRunDeletionAtI ? maxEdits : state.editCount + 1
+                        tryAppend(
+                            into: &nextBeam,
+                            node: state.node,
+                            cost: state.cost + deletionCostAtI + secondPenalty,
+                            editCount: newEdits,
+                            lastMatchedByte: state.lastMatchedByte,
+                            lastSubstitutedFrom: 0,
+                            pendingSwapByte: 0,
+                            pendingSwapTouchPos: -1
+                        )
+                    }
+                }
+
+                // 4. Start transposition of typed[i] and typed[i + 1].
+                if canStartSwap, state.editCount < maxEdits {
+                    let secondPenalty = state.editCount >= 1 ? Cost.secondMistakePenalty : 0
+                    if let childNode = trie.child(of: state.node, for: nextCh) {
+                        let nextSelfCost = (costTable.hasTouchPoints && nextChIdx != nil)
+                            ? costTable.beamCost(at: i + 1, forLetterIndex: nextChIdx!)
+                            : 0
+                        tryAppend(
+                            into: &nextBeam,
+                            node: childNode,
+                            cost: state.cost + Cost.swappedLetters + secondPenalty + nextSelfCost,
+                            editCount: state.editCount + 1,
+                            lastMatchedByte: nextCh,
+                            lastSubstitutedFrom: 0,
+                            pendingSwapByte: ch,
+                            pendingSwapTouchPos: Int8(i)
+                        )
+                    }
+                    // Also allow transposition + spatial slip on typed[i + 1] when edit budget permits.
+                    if state.editCount + 1 < maxEdits, nextChIdx != nil {
+                        for edgeIdx in edgeStart..<edgeEnd {
+                            let edgeByte = edgeLabels[edgeIdx]
+                            guard edgeByte != nextCh,
+                                  let eIdx = SpatialKeyModel.letterIndex(for: edgeByte)
+                            else { continue }
+                            let slipCost = costTable.beamCost(at: i + 1, forLetterIndex: eIdx)
+                            guard slipCost <= 1.1 else { continue }
+                            tryAppend(
+                                into: &nextBeam,
+                                node: edgeTargets[edgeIdx],
+                                cost: state.cost + Cost.swappedLetters + Cost.secondMistakePenalty + slipCost,
+                                editCount: state.editCount + 2,
+                                lastMatchedByte: edgeByte,
+                                lastSubstitutedFrom: 0,
+                                pendingSwapByte: ch,
+                                pendingSwapTouchPos: Int8(i)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if nextBeam.isEmpty { return }
+            prune(&nextBeam)
+            swap(&currentBeam, &nextBeam)
+        }
+
+        // Trailing omitted letter (e.g. "becaus" -> "because", "potao" -> "potato").
+        expandInsertions(at: length, into: &currentBeam)
+
+        for state in currentBeam where state.pendingSwapByte == 0 {
+            let node = nodes[Int(state.node)]
+            if node.bestWordIndex >= 0 {
+                let resolved = resolveWord(node.bestWordIndex)
+                record(resolved.word, resolved.rank, resolved.isUserWord, state.cost + Cost.rarity(ofRank: resolved.rank))
+            }
+            if node.bestContractionIndex >= 0 {
+                let resolved = resolveContraction(node.bestContractionIndex)
+                record(
+                    resolved.word,
+                    resolved.rank,
+                    resolved.isUserWord,
+                    state.cost + Cost.missingApostrophe + Cost.rarity(ofRank: resolved.rank)
+                )
+            }
+        }
+    }
+
+    private static func isAdjacentForDeletion(
+        deletedByte: UInt8,
+        deletedTouch: TouchPoint?,
+        neighborByte: UInt8
+    ) -> Bool {
+        if let deletedTouch, let neighborIdx = SpatialKeyModel.letterIndex(for: neighborByte) {
+            return SpatialKeyModel.normalizedDistance(touch: deletedTouch, letterIndex: neighborIdx)
+                < SpatialKeyModel.adjacentKeyMaxDistance
+        }
+        return SpatialKeyModel.keyDistance(from: deletedByte, to: neighborByte) < fallbackAdjacentKeyMaxDistance
+    }
+
+    /// Single-letter slips on the commonest 2-letter words ("jt" -> "it", "mu" -> "my", "tk" -> "to").
+    /// Uses continuous Gaussian spatial costs when touch points are available (including diagonal neighbors),
+    /// and falls back to Phase 1's strict 1.2u adjacent-key neighborhood when no touches are provided.
     private func twoLetterCorrection(
         for key: String,
         typed: Substring,
         in contextBefore: String,
+        touches: [TouchPoint?],
         overriding listedEntry: Entry? = nil
     ) -> Corrections? {
         guard !Self.isMultiLetterAllCaps(typed), !Self.hasDeliberateCapital(typed, in: contextBefore) else {
@@ -680,26 +1376,72 @@ extension Autocomplete {
         let bytes = Array(key.utf8)
         guard bytes.count == 2, bytes.allSatisfy({ Self.plainLetters.contains($0) }) else { return nil }
 
+        let costTable = SpatialKeyModel.WordCostTable(typed: bytes, touches: touches)
+        let hasTouches = costTable.hasTouchPoints
         var best: Correction?
-        var candidate = bytes
-        for index in 0..<2 {
-            let original = bytes[index]
-            for neighbor in Self.neighbors(of: original) {
-                candidate[index] = neighbor
-                let candidateKey = String(decoding: candidate, as: UTF8.self)
-                guard let entry = entries.mostCommon(for: candidateKey),
-                      entry.rank < Self.twoLetterMaxTargetRank,
+
+        // Single-substitution walk on the compact Trie (position 0 or position 1 substituted, not both).
+        let rootNode = mainTrie.nodes[0]
+        let rootStart = Int(rootNode.edgeStart)
+        let rootEnd = rootStart + Int(rootNode.edgeCount)
+
+        for e0 in rootStart..<rootEnd {
+            let b0 = mainTrie.edgeLabels[e0]
+            guard let idx0 = SpatialKeyModel.letterIndex(for: b0) else { continue }
+            let changed0 = (b0 != bytes[0])
+            if changed0 && !hasTouches
+                && SpatialKeyModel.keyDistance(from: bytes[0], to: b0) >= Self.fallbackAdjacentKeyMaxDistance {
+                continue
+            }
+            let node1ID = mainTrie.edgeTargets[e0]
+            guard mainTrie.nodes[Int(node1ID)].bestSubtreeRank < Self.twoLetterMaxTargetRank else { continue }
+            let cost0 = costTable.beamCost(at: 0, forLetterIndex: idx0)
+                + (changed0 ? Self.firstLetterPenalty(at: 0) : 0)
+            guard cost0 <= Self.twoLetterMaxScore else { continue }
+
+            if changed0 {
+                // Position 0 already substituted; position 1 must match typed[1] exactly.
+                guard let node2ID = mainTrie.child(of: node1ID, for: bytes[1]) else { continue }
+                let wordIdx = mainTrie.nodes[Int(node2ID)].bestWordIndex
+                guard wordIdx >= 0 else { continue }
+                let entry = entries.rawEntries[Int(wordIdx)]
+                guard entry.rank < Self.twoLetterMaxTargetRank,
                       !entry.word.contains(where: \.isUppercase) else { continue }
-                let score = Self.wrongLetterCost(original, insteadOf: neighbor)
-                    + Self.firstLetterPenalty(at: index)
-                    + Cost.rarity(ofRank: entry.rank)
+                let cost1 = hasTouches
+                    ? costTable.beamCost(at: 1, forLetterIndex: SpatialKeyModel.letterIndex(for: bytes[1])!)
+                    : 0
+                let score = cost0 + cost1 + Cost.rarity(ofRank: entry.rank)
                 guard score <= Self.twoLetterMaxScore else { continue }
                 if best == nil || (score, entry.word) < (best!.score, best!.word) {
                     best = Correction(word: entry.word, score: score, rank: entry.rank, isUserWord: false)
                 }
+            } else {
+                // Position 0 matched; try substituting position 1.
+                let node1 = mainTrie.nodes[Int(node1ID)]
+                let n1Start = Int(node1.edgeStart)
+                let n1End = n1Start + Int(node1.edgeCount)
+                for e1 in n1Start..<n1End {
+                    let b1 = mainTrie.edgeLabels[e1]
+                    guard b1 != bytes[1], let idx1 = SpatialKeyModel.letterIndex(for: b1) else { continue }
+                    if !hasTouches
+                        && SpatialKeyModel.keyDistance(from: bytes[1], to: b1) >= Self.fallbackAdjacentKeyMaxDistance {
+                        continue
+                    }
+                    let node2ID = mainTrie.edgeTargets[e1]
+                    let wordIdx = mainTrie.nodes[Int(node2ID)].bestWordIndex
+                    guard wordIdx >= 0 else { continue }
+                    let entry = entries.rawEntries[Int(wordIdx)]
+                    guard entry.rank < Self.twoLetterMaxTargetRank,
+                          !entry.word.contains(where: \.isUppercase) else { continue }
+                    let score = cost0 + costTable.beamCost(at: 1, forLetterIndex: idx1) + Cost.rarity(ofRank: entry.rank)
+                    guard score <= Self.twoLetterMaxScore else { continue }
+                    if best == nil || (score, entry.word) < (best!.score, best!.word) {
+                        best = Correction(word: entry.word, score: score, rank: entry.rank, isUserWord: false)
+                    }
+                }
             }
-            candidate[index] = original
         }
+
         guard let best else { return nil }
         if let listedEntry {
             let canOverride = listedEntry.rank >= Self.rareTwoLetterOverrideMinRank
@@ -711,7 +1453,7 @@ extension Autocomplete {
     }
 
     /// Ultra-rare listed 3–4 letter entries ("ans", "fir", "nit", "mot", "tine") yielding to a top-100
-    /// adjacent-key word ("and", "for", "not", "time").
+    /// adjacent-key word ("and", "for", "not", "time") when typed without touch coordinates.
     private func rareShortWordOverride(
         for key: String,
         plain: Entry,
@@ -731,15 +1473,22 @@ extension Autocomplete {
         var candidate = bytes
         for index in bytes.indices {
             let original = bytes[index]
-            for neighbor in Self.neighbors(of: original) {
+            let origIdx = SpatialKeyModel.letterIndex(for: original)!
+            for neighborIdx in 0..<SpatialKeyModel.letterCount {
+                let neighbor = SpatialKeyModel.asciiLowerA + UInt8(neighborIdx)
+                guard neighbor != original,
+                      SpatialKeyModel.keyDistance(from: original, to: neighbor) < Self.fallbackAdjacentKeyMaxDistance
+                else { continue }
                 candidate[index] = neighbor
-                let candidateKey = String(decoding: candidate, as: UTF8.self)
-                guard let entry = entries.mostCommon(for: candidateKey),
-                      entry.rank < Self.rareShortWordMaxTargetRank,
+                guard let nodeID = mainTrie.node(for: candidate) else { continue }
+                let wordIdx = mainTrie.nodes[Int(nodeID)].bestWordIndex
+                guard wordIdx >= 0 else { continue }
+                let entry = entries.rawEntries[Int(wordIdx)]
+                guard entry.rank < Self.rareShortWordMaxTargetRank,
                       !entry.word.contains(where: \.isUppercase),
                       plain.rank >= Self.rareShortWordDominanceRatio * max(entry.rank, 1)
                 else { continue }
-                let score = Self.wrongLetterCost(original, insteadOf: neighbor)
+                let score = SpatialKeyModel.fallbackSubstitutionCosts[origIdx * SpatialKeyModel.letterCount + neighborIdx]
                     + Self.firstLetterPenalty(at: index)
                     + Cost.rarity(ofRank: entry.rank)
                 guard score <= maxScore else { continue }
@@ -754,41 +1503,45 @@ extension Autocomplete {
     }
 
     /// Splits a run-together unknown word ("itwas" -> "it was") or replaces an interior bottom-row slip
-    /// ("itbis" -> "it is") into two high-frequency words.
+    /// ("itbis" -> "it is") into two high-frequency words using O(L) Trie lookups.
     private func splitCorrection(for key: String) -> Correction? {
         let bytes = Array(key.utf8)
         guard bytes.count >= Self.minLengthForWordSplit,
               bytes.allSatisfy({ Self.plainLetters.contains($0) })
         else { return nil }
 
-        func commonHalf(_ slice: ArraySlice<UInt8>, maxTwoLetterRank: Int, maxWordRank: Int) -> Entry? {
-            guard slice.count >= 2 else { return nil }
-            let halfKey = String(decoding: slice, as: UTF8.self)
-            guard let entry = entries.mostCommon(for: halfKey),
-                  !entry.word.contains(where: \.isUppercase)
-            else { return nil }
-            let rankLimit = slice.count == 2 ? maxTwoLetterRank : maxWordRank
+        func commonHalf(_ range: Range<Int>, maxTwoLetterRank: Int, maxWordRank: Int) -> Entry? {
+            let count = range.count
+            guard count >= 2 else { return nil }
+            var current: UInt32 = 0
+            for pos in range {
+                guard let next = mainTrie.child(of: current, for: bytes[pos]) else { return nil }
+                current = next
+            }
+            let wordIdx = mainTrie.nodes[Int(current)].bestWordIndex
+            guard wordIdx >= 0 else { return nil }
+            let entry = entries.rawEntries[Int(wordIdx)]
+            guard !entry.word.contains(where: \.isUppercase) else { return nil }
+            let rankLimit = count == 2 ? maxTwoLetterRank : maxWordRank
             return entry.rank < rankLimit ? entry : nil
         }
 
         // Prefer a direct split (keeping all typed characters) over dropping a bottom-row key.
         var bestDirect: Correction?
         for splitIndex in 2...(bytes.count - 2) {
-            let leftSlice = bytes[..<splitIndex]
-            let rightSlice = bytes[splitIndex...]
             guard let left = commonHalf(
-                    leftSlice,
+                    0..<splitIndex,
                     maxTwoLetterRank: Self.directSplitMaxTwoLetterRank,
                     maxWordRank: Self.directSplitMaxWordRank
                   ),
                   let right = commonHalf(
-                    rightSlice,
+                    splitIndex..<bytes.count,
                     maxTwoLetterRank: Self.directSplitMaxTwoLetterRank,
                     maxWordRank: Self.directSplitMaxWordRank
                   )
             else { continue }
             let score = Cost.missedSpace + Cost.rarity(ofRank: left.rank) + Cost.rarity(ofRank: right.rank)
-            let maxScore = leftSlice.count >= 3 && rightSlice.count >= 3
+            let maxScore = splitIndex >= 3 && (bytes.count - splitIndex) >= 3
                 ? Self.directSplitLongHalvesMaxScore
                 : Self.directSplitMaxScore
             guard score <= maxScore else { continue }
@@ -809,15 +1562,13 @@ extension Autocomplete {
         guard bytes.count >= Self.minLengthForSpaceSlipSplit else { return nil }
         var bestSlip: Correction?
         for slipIndex in 2...(bytes.count - 3) where Self.bottomRowSpaceNeighbors.contains(bytes[slipIndex]) {
-            let leftSlice = bytes[..<slipIndex]
-            let rightSlice = bytes[(slipIndex + 1)...]
             guard let left = commonHalf(
-                    leftSlice,
+                    0..<slipIndex,
                     maxTwoLetterRank: Self.spaceSlipMaxTwoLetterRank,
                     maxWordRank: Self.spaceSlipMaxWordRank
                   ),
                   let right = commonHalf(
-                    rightSlice,
+                    (slipIndex + 1)..<bytes.count,
                     maxTwoLetterRank: Self.spaceSlipMaxTwoLetterRank,
                     maxWordRank: Self.spaceSlipMaxWordRank
                   )
@@ -837,166 +1588,9 @@ extension Autocomplete {
         return bestSlip
     }
 
-    private typealias MistakeBody = (_ candidate: [UInt8], _ cost: Double) -> Void
-
-    private static func forEachMistake(in typed: [UInt8], _ body: MistakeBody) {
-        forEachDeletion(in: typed, body)
-        forEachTransposition(in: typed, body)
-        forEachSubstitution(in: typed, body)
-        forEachInsertion(in: typed, body)
-    }
-
+    @inline(__always)
     private static func firstLetterPenalty(at index: Int) -> Double {
         index == 0 ? Cost.firstLetterPenalty : 0
-    }
-
-    private static func forEachDeletion(in typed: [UInt8], _ body: MistakeBody) {
-        for index in typed.indices where index == 0 || typed[index] != typed[index - 1] {
-            var candidate = typed
-            candidate.remove(at: index)
-            let deleted = typed[index]
-            let isRepeated = index + 1 < typed.count && deleted == typed[index + 1]
-            let cost: Double
-            if isRepeated {
-                cost = Cost.repeatedLetter
-            } else {
-                let nearPrevious = index > 0 && areAdjacent(deleted, typed[index - 1])
-                let nearNext = index + 1 < typed.count && areAdjacent(deleted, typed[index + 1])
-                if nearPrevious || nearNext {
-                    let shortTrailing = typed.count <= minLengthForOneMistake && index == typed.count - 1
-                        ? Cost.shortWordTrailingExtraLetterPenalty : 0
-                    cost = Cost.adjacentExtraLetter + shortTrailing
-                } else {
-                    let isEdge = index == 0 || index == typed.count - 1
-                    cost = isEdge ? Cost.edgeExtraLetter : Cost.interiorExtraLetter
-                }
-            }
-            body(candidate, cost + firstLetterPenalty(at: index))
-        }
-    }
-
-    private static func forEachTransposition(in typed: [UInt8], _ body: MistakeBody) {
-        var candidate = typed
-        for index in typed.indices.dropLast() where typed[index] != typed[index + 1] {
-            candidate.swapAt(index, index + 1)
-            body(candidate, Cost.swappedLetters)
-            candidate.swapAt(index, index + 1)
-        }
-    }
-
-    private static func forEachSubstitution(in typed: [UInt8], _ body: MistakeBody) {
-        var candidate = typed
-        for index in typed.indices where plainLetters.contains(typed[index]) {
-            for letter in plainLetters where letter != typed[index] {
-                candidate[index] = letter
-                body(candidate, wrongLetterCost(typed[index], insteadOf: letter) + firstLetterPenalty(at: index))
-            }
-            candidate[index] = typed[index]
-        }
-    }
-
-    private static func forEachInsertion(in typed: [UInt8], _ body: MistakeBody) {
-        var candidate = typed
-        candidate.insert(0, at: 0)
-        for index in 0...typed.count {
-            if index > 0 {
-                candidate[index - 1] = typed[index - 1]
-            }
-            for letter in plainLetters where index == 0 || typed[index - 1] != letter {
-                candidate[index] = letter
-                let isRepeated = index < typed.count && typed[index] == letter
-                let cost = isRepeated ? Cost.repeatedLetter : Cost.missingLetter
-                body(candidate, cost + firstLetterPenalty(at: index))
-            }
-        }
-    }
-
-    /// Only easy pairs (two neighbor-key slips, or a doubled letter plus one mistake): all pairs is slow and noisy.
-    private static func forEachPairOfMistakes(in typed: [UInt8], _ body: MistakeBody) {
-        var candidate = typed
-        for first in typed.indices where plainLetters.contains(typed[first]) {
-            for second in typed.indices[(first + 1)...] where plainLetters.contains(typed[second]) {
-                for firstLetter in neighbors(of: typed[first]) {
-                    candidate[first] = firstLetter
-                    let firstCost = wrongLetterCost(typed[first], insteadOf: firstLetter)
-                        + firstLetterPenalty(at: first)
-                    for secondLetter in neighbors(of: typed[second]) {
-                        candidate[second] = secondLetter
-                        // An exact doubled letter on the wrong key ("gppd") is one slip made twice;
-                        // longer runs like "brrr" are deliberate.
-                        let isExactDouble = second == first + 1 && typed[first] == typed[second]
-                            && (first == 0 || typed[first - 1] != typed[first])
-                            && (second + 1 == typed.count || typed[second + 1] != typed[second])
-                        let isSameSlip = isExactDouble && firstLetter == secondLetter
-                        let secondCost = isSameSlip
-                            ? Cost.repeatedLetter
-                            : wrongLetterCost(typed[second], insteadOf: secondLetter)
-                        body(candidate, firstCost + secondCost)
-                    }
-                }
-                candidate[second] = typed[second]
-            }
-            candidate[first] = typed[first]
-        }
-
-        // Only exact doubles: longer runs like "soooo" are usually deliberate and would repeat work.
-        for index in typed.indices.dropFirst() where typed[index] == typed[index - 1] {
-            let precededBySame = index >= 2 && typed[index - 2] == typed[index]
-            let followedBySame = index + 1 < typed.count && typed[index + 1] == typed[index]
-            guard !precededBySame, !followedBySame else { continue }
-            var shorter = typed
-            shorter.remove(at: index)
-            forEachMistake(in: shorter) { body($0, $1 + Cost.repeatedLetter) }
-        }
-    }
-
-    private static func areAdjacent(_ first: UInt8, _ second: UInt8) -> Bool {
-        guard plainLetters.contains(first), plainLetters.contains(second) else { return false }
-        return keyDistance(from: first, to: second) < adjacentKeyMaxDistance
-    }
-
-    private static func wrongLetterCost(_ typed: UInt8, insteadOf meant: UInt8) -> Double {
-        let cap = plainVowels.contains(typed) && plainVowels.contains(meant)
-            ? Cost.wrongVowelMax
-            : Cost.wrongLetterMax
-        return min(Cost.wrongLetterPerKey * keyDistance(from: typed, to: meant), cap)
-    }
-
-    private static func keyDistance(from first: UInt8, to second: UInt8) -> Double {
-        let base = plainLetters.lowerBound
-        return keyDistances[Int(first - base) * plainLetters.count + Int(second - base)]
-    }
-
-    private static func neighbors(of letter: UInt8) -> [UInt8] {
-        neighboringLetters[Int(letter - plainLetters.lowerBound)]
-    }
-
-    /// Row-major 26×26 center distances on English QWERTY with 1×1 keys; infinite for a missing key.
-    private static let keyDistances: [Double] = {
-        let layout = KeyboardLayout(rows: LatinLayout.englishQWERTY.pages[.letters] ?? [])
-        let frames = KeyboardGeometry.frames(
-            for: layout,
-            in: CGSize(width: layout.columns, height: layout.rows),
-            keySpacing: .zero
-        )
-        var centers = [CGPoint?](repeating: nil, count: plainLetters.count)
-        for frame in frames {
-            guard case .character(let text) = frame.key.action, text.utf8.count == 1,
-                  let letter = text.utf8.first, plainLetters.contains(letter)
-            else { continue }
-            let center = CGPoint(x: frame.visualFrame.midX, y: frame.visualFrame.midY)
-            centers[Int(letter - plainLetters.lowerBound)] = center
-        }
-        return centers.flatMap { first in
-            centers.map { second in
-                guard let first, let second else { return Double.infinity }
-                return Double(hypot(first.x - second.x, first.y - second.y))
-            }
-        }
-    }()
-
-    private static let neighboringLetters: [[UInt8]] = plainLetters.map { letter in
-        plainLetters.filter { $0 != letter && keyDistance(from: letter, to: $0) < adjacentKeyMaxDistance }
     }
 }
 
