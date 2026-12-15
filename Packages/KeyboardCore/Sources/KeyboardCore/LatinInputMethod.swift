@@ -50,6 +50,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
     private var wordRestoredByUndo: String?
     private var tentativelySavedUndoWord: String?
     private var contextForSuggestions = ""
+    internal private(set) var activeWordTouches: [TouchPoint?] = []
     private var suggestions: WordSuggestions?
     private var characterWeights: [Character: Double] = [:]
 
@@ -89,10 +90,25 @@ public struct LatinInputMethod: InputMethod, Sendable {
         case .key(let key):
             // The host may change the word without sending a context update.
             let currentTypedWord = Autocomplete.partialWord(in: context.textBefore)
+            if context.textBefore != contextForSuggestions || activeWordTouches.count != currentTypedWord.count {
+                activeWordTouches = []
+            }
+            let touchesForCurrentWord = activeWordTouches.count == currentTypedWord.count ? activeWordTouches : []
             let autocorrection = suggestions?.autocorrection.flatMap {
                 $0.typed == currentTypedWord ? $0.replacement : nil
-            } ?? commitAutocorrection(for: key, typedWord: currentTypedWord, contextBefore: context.textBefore)
-            edits = press(key, contextBefore: context.textBefore, at: context.time, autocorrection: autocorrection)
+            } ?? commitAutocorrection(
+                for: key,
+                typedWord: currentTypedWord,
+                contextBefore: context.textBefore,
+                touchPoints: touchesForCurrentWord
+            )
+            edits = press(
+                key,
+                contextBefore: context.textBefore,
+                at: context.time,
+                autocorrection: autocorrection,
+                touchPoint: context.touchPoint
+            )
         case .suggestion(let word):
             edits = accept(suggestion: word, contextBefore: context.textBefore)
         case .keepTypedWord:
@@ -101,6 +117,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
             contextDidChange(context.textBefore)
             // Host notifications also echo edits already reflected in suggestions.
             guard context.textBefore != contextForSuggestions else { return [] }
+            activeWordTouches = []
             edits = []
         case .candidate, .alternative, .endComposition:
             return []
@@ -117,22 +134,25 @@ public struct LatinInputMethod: InputMethod, Sendable {
             return
         }
         let context = contextForSuggestions
-        let lookup = autocomplete.lookup(for: context)
+        let partialWord = Autocomplete.partialWord(in: context)
+        let touches = activeWordTouches.count == partialWord.count ? activeWordTouches : []
+        let lookup = autocomplete.lookup(for: context, touchPoints: touches)
         let autocorrection = isAutocorrectionSuppressed(for: context) ? nil : lookup.autocorrection.map {
-            WordSuggestions.Autocorrection(typed: String(Autocomplete.partialWord(in: context)), replacement: $0)
+            WordSuggestions.Autocorrection(typed: String(partialWord), replacement: $0)
         }
         suggestions = WordSuggestions(
             words: lookup.suggestions,
             autocorrection: autocorrection,
             userWordAction: autocomplete.userWordAction(for: context)
         )
-        characterWeights = autocomplete.nextCharacterWeights(for: context)
+        characterWeights = autocomplete.nextCharacterWeights(for: context, touchPoints: touches)
     }
 
     private func commitAutocorrection(
         for key: KeyAction,
         typedWord: Substring,
-        contextBefore: String
+        contextBefore: String,
+        touchPoints: [TouchPoint?]
     ) -> String? {
         guard !typedWord.isEmpty,
               isWordFinishingKey(key),
@@ -141,7 +161,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
               contextBefore == contextForSuggestions,
               !isAutocorrectionSuppressed(for: contextBefore)
         else { return nil }
-        return autocomplete.autocorrection(for: contextBefore, isWordComplete: true)
+        return autocomplete.autocorrection(for: contextBefore, isWordComplete: true, touchPoints: touchPoints)
     }
 
     private func isWordFinishingKey(_ key: KeyAction) -> Bool {
@@ -187,10 +207,14 @@ public struct LatinInputMethod: InputMethod, Sendable {
         _ key: KeyAction,
         contextBefore: String,
         at time: TimeInterval,
-        autocorrection: String? = nil
+        autocorrection: String? = nil,
+        touchPoint: TouchPoint? = nil
     ) -> [TextEdit] {
         let isDoubleTap = lastPress.map { $0.key == key && time - $0.time <= doubleTapInterval } ?? false
         lastPress = (key, time)
+        let wasOnLettersPage = page == .letters
+        let oldPartialWord = Autocomplete.partialWord(in: contextBefore)
+        var didUndoCorrection = false
 
         var edits: [TextEdit] = []
         var correction: UndoableCorrection?
@@ -253,6 +277,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
                     with: undoableCorrection.typedWord
                 )
                 wordRestoredByUndo = undoableCorrection.typedWord
+                didUndoCorrection = true
                 if _autocomplete?.addUserWord(undoableCorrection.typedWord) == true {
                     tentativelySavedUndoWord = undoableCorrection.typedWord
                 }
@@ -276,14 +301,56 @@ public struct LatinInputMethod: InputMethod, Sendable {
         }
 
         if !edits.isEmpty {
+            let newContext = edits.applied(to: contextBefore)
+            let newPartialWord = Autocomplete.partialWord(in: newContext)
+            updateActiveWordTouches(
+                for: key,
+                touchPoint: wasOnLettersPage ? touchPoint : nil,
+                oldWord: oldPartialWord,
+                newWord: newPartialWord,
+                didUndo: didUndoCorrection
+            )
             didEdit(edits, after: contextBefore)
             undoableCorrection = correction
         }
         return edits
     }
 
+    private mutating func updateActiveWordTouches(
+        for key: KeyAction,
+        touchPoint: TouchPoint?,
+        oldWord: Substring,
+        newWord: Substring,
+        didUndo: Bool
+    ) {
+        if didUndo || newWord.isEmpty {
+            activeWordTouches = []
+            return
+        }
+        if case .character = key, newWord.count == oldWord.count + 1, newWord.hasPrefix(oldWord) {
+            if oldWord.isEmpty {
+                activeWordTouches = [touchPoint]
+            } else if activeWordTouches.count == oldWord.count {
+                activeWordTouches.append(touchPoint)
+            } else {
+                activeWordTouches = Array(repeating: nil, count: oldWord.count) + [touchPoint]
+            }
+            return
+        }
+        if key == .backspace, !oldWord.isEmpty, newWord.count == oldWord.count - 1, oldWord.hasPrefix(newWord) {
+            if activeWordTouches.count == oldWord.count {
+                activeWordTouches.removeLast()
+            } else {
+                activeWordTouches = []
+            }
+            return
+        }
+        activeWordTouches = []
+    }
+
     public mutating func accept(suggestion: String, contextBefore: String) -> [TextEdit] {
         rollbackTentativelySavedUndoWord()
+        activeWordTouches = []
         let edits = Self.minimalEditsReplacingSuffix(Autocomplete.partialWord(in: contextBefore), with: suggestion + " ")
         lastPress = nil
         didEdit(edits, after: contextBefore)
@@ -295,6 +362,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
         let typed = String(Autocomplete.partialWord(in: contextBefore))
         _ = _autocomplete?.addUserWord(typed)
         tentativelySavedUndoWord = nil
+        activeWordTouches = []
         let edits = [TextEdit.insert(" ")]
         lastPress = nil
         didEdit(edits, after: contextBefore)
@@ -311,6 +379,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
         guard contextBefore != lastSyncedContext else { return }
         lastSyncedContext = contextBefore
         lastPress = nil
+        activeWordTouches = []
         resetTransientState(for: contextBefore)
         updateAutomaticShift(for: contextBefore)
     }

@@ -379,3 +379,105 @@ func visualCenterOfEveryKeyStillPressesIt(weights: [Character: Double]) {
     #expect(minWide.contentWidth == 428)
     #expect(minWide.gutterWidth == 72)
 }
+
+@Test func touchPointNormalizationMapsKeyVisualCentersExactlyAcrossOrientations() throws {
+    let method = LatinInputMethod(layout: .englishQWERTY)
+    let layout = method.state.layout
+
+    let configs: [(size: CGSize, spacing: CGSize, insets: KeyboardEdgeInsets)] = [
+        (size, spacing, .zero),
+        (CGSize(width: 402, height: 210.5), CGSize(width: 6, height: 11), KeyboardEdgeInsets(top: 5.5, left: 6.5, bottom: 0, right: 6.5)),
+        (CGSize(width: 800, height: 160), CGSize(width: 10, height: 7), KeyboardEdgeInsets(horizontal: 6, vertical: 3.5)),
+    ]
+
+    for config in configs {
+        let keyFrames = KeyboardGeometry.frames(
+            for: layout,
+            in: config.size,
+            keySpacing: config.spacing,
+            edgeInsets: config.insets
+        )
+        let expectedUnitWidth = (config.size.width - config.insets.left - config.insets.right + config.spacing.width) / CGFloat(layout.columns)
+        let expectedUnitHeight = (config.size.height - config.insets.top - config.insets.bottom + config.spacing.height) / CGFloat(layout.rows)
+        let expectedAspect = Double(expectedUnitHeight / expectedUnitWidth)
+
+        for (placement, frame) in zip(layout.keys, keyFrames) {
+            let visualCenter = CGPoint(x: frame.visualFrame.midX, y: frame.visualFrame.midY)
+            let normalized = try #require(KeyboardGeometry.touchPoint(
+                at: visualCenter,
+                for: layout,
+                in: config.size,
+                keySpacing: config.spacing,
+                edgeInsets: config.insets
+            ))
+            #expect(abs(normalized.x - Double(placement.frame.midX)) < 1e-9)
+            #expect(abs(normalized.y - Double(placement.frame.midY)) < 1e-9)
+            #expect(abs(normalized.keyAspectRatio - expectedAspect) < 1e-9)
+        }
+    }
+}
+
+@Test func wordStartWeightsGentlyExpandCommonStartersWhileProtectingRareKeysAndCenters() throws {
+    let keyFrames = frames(.letters, showsGlobe: true)
+    let baselineAreas = touchAreas(weights: [:], in: keyFrames)
+    let wordStartWeights = Autocomplete.english.nextCharacterWeights(for: "")
+    let startAreas = touchAreas(weights: wordStartWeights, in: keyFrames)
+
+    // Visual center of every key still hits itself under word-start weights.
+    for frame in keyFrames {
+        let visualCenter = CGPoint(x: frame.visualFrame.midX, y: frame.visualFrame.midY)
+        #expect(key(at: visualCenter, weights: wordStartWeights, in: keyFrames) == frame.key.action)
+    }
+
+    // Modifier keys retain 100% of their touch frames.
+    for frame in keyFrames {
+        if case .character = frame.key.action { continue }
+        #expect(startAreas[frame.key.action] == baselineAreas[frame.key.action])
+    }
+
+    // High-frequency starters ('t', 'a', 's', 'i') gently gain area over rare starters ('j', 'z', 'q', 'x').
+    #expect(try #require(startAreas[.character("t")]) > (try #require(baselineAreas[.character("t")])))
+    #expect(try #require(startAreas[.character("s")]) > (try #require(baselineAreas[.character("s")])))
+    #expect(try #require(startAreas[.character("i")]) > (try #require(baselineAreas[.character("i")])))
+
+    // Rare word-initial letters keep the vast majority (> 75%) of their baseline area so intentional taps stay easy.
+    for rare in ["j", "z", "q", "x"] {
+        let baseArea = Double(try #require(baselineAreas[.character(rare)]))
+        let newArea = Double(try #require(startAreas[.character(rare)]))
+        #expect(newArea > baseArea * 0.75)
+    }
+}
+
+@Test func typingIExpandsSoftTouchTargetsForItIsAndInToPreventFatFingeringIy() throws {
+    let keyFrames = frames(.letters)
+    let baselineAreas = touchAreas(weights: [:], in: keyFrames)
+    let weightsAfterI = Autocomplete.english.nextCharacterWeights(for: "i")
+    let expandedAreas = touchAreas(weights: weightsAfterI, in: keyFrames)
+
+    // 't' ("it"), 's' ("is"), and 'n' ("in") all gain substantially larger invisible touch targets.
+    for letter in ["t", "s", "n"] {
+        let base = Double(try #require(baselineAreas[.character(letter)]))
+        let expanded = Double(try #require(expandedAreas[.character(letter)]))
+        #expect(expanded > base * 1.45)
+    }
+
+    // Fat-fingering 1/5 into 'y' after "i" snaps to 't' ("it" instead of "iy"),
+    // while tapping 'y's visual center still hits 'y'.
+    let yFrame = try touchFrame(of: .character("y"), in: keyFrames)
+    let fatFingerIntoY = CGPoint(x: yFrame.minX + yFrame.width * 0.19, y: yFrame.midY)
+    #expect(key(at: fatFingerIntoY, in: keyFrames) == .character("y"))
+    #expect(key(at: fatFingerIntoY, weights: weightsAfterI, in: keyFrames) == .character("t"))
+    let yVisualCenter = try #require(keyFrames.first { $0.key.action == .character("y") }).visualFrame
+    #expect(key(at: CGPoint(x: yVisualCenter.midX, y: yVisualCenter.midY), weights: weightsAfterI, in: keyFrames) == .character("y"))
+
+    // Similarly, slipping into 'w' near 's' snaps to 's' ("is"), and slipping into 'j' near 'n' snaps to 'n' ("in").
+    let wFrame = try touchFrame(of: .character("w"), in: keyFrames)
+    let slipIntoW = CGPoint(x: wFrame.maxX - 4, y: wFrame.maxY - wFrame.height * 0.18)
+    #expect(key(at: slipIntoW, in: keyFrames) == .character("w"))
+    #expect(key(at: slipIntoW, weights: weightsAfterI, in: keyFrames) == .character("s"))
+
+    let jFrame = try touchFrame(of: .character("j"), in: keyFrames)
+    let slipIntoJ = CGPoint(x: jFrame.midX, y: jFrame.maxY - jFrame.height * 0.22)
+    #expect(key(at: slipIntoJ, in: keyFrames) == .character("j"))
+    #expect(key(at: slipIntoJ, weights: weightsAfterI, in: keyFrames) == .character("n"))
+}

@@ -553,11 +553,46 @@ private func expectNormalizedWeights(
     expectNormalizedWeights(after: "tax", in: autocomplete, relativeShares: ["i": 1])
 }
 
-@Test func noNextLetterOutsideAWord() {
-    #expect(autocomplete.nextCharacterWeights(for: "").isEmpty)
-    #expect(autocomplete.nextCharacterWeights(for: "the ").isEmpty)
+@Test func noNextLetterOutsideAWordStartOrDeadEndPrefix() {
+    #expect(autocomplete.nextCharacterWeights(for: "th1").isEmpty)
+    #expect(autocomplete.nextCharacterWeights(for: "user_").isEmpty)
+    #expect(autocomplete.nextCharacterWeights(for: "https://").isEmpty)
     #expect(autocomplete.nextCharacterWeights(for: "xyz").isEmpty)
     #expect(autocomplete.nextCharacterWeights(for: "Monday").isEmpty)
+    #expect(Autocomplete(words: []).nextCharacterWeights(for: "").isEmpty)
+}
+
+@Test func wordStartNextCharacterWeightsAreConservativelyScaled() throws {
+    let scale = Autocomplete.wordStartWeightScale
+    for context in ["", "the ", "hello\n", "say \"", "("] {
+        let weights = Autocomplete.english.nextCharacterWeights(for: context)
+        let total = weights.values.reduce(0, +)
+        #expect(abs(total - scale) < 1e-9)
+        #expect(weights.values.allSatisfy { $0 > 0 && $0 < 0.2 })
+        // Frequent English starters substantially outrank rare word-initial letters.
+        let t = try #require(weights["t"])
+        let a = try #require(weights["a"])
+        let s = try #require(weights["s"])
+        let i = try #require(weights["i"])
+        let w = try #require(weights["w"])
+        let o = try #require(weights["o"])
+        let j = try #require(weights["j"])
+        let z = try #require(weights["z"])
+        let q = try #require(weights["q"])
+        let x = try #require(weights["x"])
+        for common in [t, a, s, i, w, o] {
+            for rare in [j, z, q, x] {
+                #expect(common > rare * 2)
+            }
+        }
+    }
+
+    // User words also contribute to word-start weights.
+    let withUser = Autocomplete(words: ["the"], userWords: ["Zebra"])
+    let startWeights = withUser.nextCharacterWeights(for: "")
+    #expect(startWeights["t"] != nil)
+    #expect(startWeights["z"] != nil)
+    #expect(abs(startWeights.values.reduce(0, +) - scale) < 1e-9)
 }
 
 @Test func nextLetterCountsContractionOnceBeforeApostrophe() {
@@ -598,4 +633,194 @@ private func expectNormalizedWeights(
     #expect(Autocomplete.english.nextCharacterWeights(for: "that").max { $0.value < $1.value }?.key == "s")
     #expect(Autocomplete.english.nextCharacterWeights(for: "don").max { $0.value < $1.value }?.key == "t")
     #expect(Autocomplete.english.nextCharacterWeights(for: "q").max { $0.value < $1.value }?.key == "u")
+}
+
+// MARK: - Phase 2: Bivariate Gaussian Spatial Decoding & Compact Trie Beam Search
+
+private func centerTouches(for word: String, aspectRatio: Double = 1.0) -> [TouchPoint?] {
+    word.map { character in
+        guard var center = Autocomplete.keyCenter(for: character) else { return nil }
+        center.keyAspectRatio = aspectRatio
+        return center
+    }
+}
+
+private func shiftedTouch(
+    from base: Character,
+    toward target: Character,
+    fraction: Double,
+    aspectRatio: Double = 1.0
+) -> TouchPoint {
+    let a = Autocomplete.keyCenter(for: base)!
+    let b = Autocomplete.keyCenter(for: target)!
+    return TouchPoint(
+        x: a.x + (b.x - a.x) * fraction,
+        y: a.y + (b.y - a.y) * fraction,
+        keyAspectRatio: aspectRatio
+    )
+}
+
+@Test func gaussianSpatialCostDistinguishesBoundaryVsDeadCenterAndAspectRatio() {
+    let jIdx = SpatialKeyModel.letterIndex(for: UInt8(ascii: "j"))!
+    let iIdx = SpatialKeyModel.letterIndex(for: UInt8(ascii: "i"))!
+
+    let deadCenterJ = Autocomplete.keyCenter(for: "j")!
+    let boundaryJNearI = shiftedTouch(from: "j", toward: "i", fraction: 0.45)
+
+    let centerTable = SpatialKeyModel.WordCostTable(typed: Array("jt".utf8), touches: [deadCenterJ, Autocomplete.keyCenter(for: "t")])
+    let boundaryTable = SpatialKeyModel.WordCostTable(typed: Array("jt".utf8), touches: [boundaryJNearI, Autocomplete.keyCenter(for: "t")])
+
+    // Tapping near the j|i boundary incurs a much smaller spatial cost for 'i' than tapping dead-center on 'j'.
+    #expect(boundaryTable.pureDelta(at: 0, forLetterIndex: iIdx) < centerTable.pureDelta(at: 0, forLetterIndex: iIdx) * 0.25)
+    #expect(boundaryTable.beamCost(at: 0, forLetterIndex: iIdx) < centerTable.beamCost(at: 0, forLetterIndex: iIdx) * 0.4)
+    #expect(centerTable.pureDelta(at: 0, forLetterIndex: jIdx) == 0)
+
+    // Anisotropic aspect ratio: in portrait (tall keys, r = 1.35), horizontal 0.5u offset costs less than vertical 0.5u;
+    // in landscape (wide keys, r = 0.525), vertical 0.5u offset costs less than horizontal 0.5u.
+    let gCenter = Autocomplete.keyCenter(for: "g")!
+    let gIdx = SpatialKeyModel.letterIndex(for: UInt8(ascii: "g"))!
+    let portraitH = SpatialKeyModel.gaussianNLL(touch: TouchPoint(x: gCenter.x + 0.5, y: gCenter.y, keyAspectRatio: 1.35), letterIndex: gIdx)
+    let portraitV = SpatialKeyModel.gaussianNLL(touch: TouchPoint(x: gCenter.x, y: gCenter.y + 0.5, keyAspectRatio: 1.35), letterIndex: gIdx)
+    #expect(portraitH < portraitV)
+
+    let landscapeH = SpatialKeyModel.gaussianNLL(touch: TouchPoint(x: gCenter.x + 0.5, y: gCenter.y, keyAspectRatio: 0.525), letterIndex: gIdx)
+    let landscapeV = SpatialKeyModel.gaussianNLL(touch: TouchPoint(x: gCenter.x, y: gCenter.y + 0.5, keyAspectRatio: 0.525), letterIndex: gIdx)
+    #expect(landscapeV < landscapeH)
+}
+
+@Test func realWordBoundaryDisambiguationRespectsDeadCenterVsEdgeTaps() {
+    for aspect in [1.0, 1.35, 0.525] {
+        // Dead-center "tine" resists unwanted real-word rewriting across square, portrait, and landscape.
+        let deadCenterTine = centerTouches(for: "tine", aspectRatio: aspect)
+        #expect(Autocomplete.english.autocorrection(for: "tine", touchPoints: deadCenterTine) == nil)
+
+        // Tapping 'n' near the 'm' boundary flips "tine" -> "time".
+        var boundaryTine = deadCenterTine
+        boundaryTine[2] = shiftedTouch(from: "n", toward: "m", fraction: 0.42, aspectRatio: aspect)
+        #expect(Autocomplete.english.autocorrection(for: "tine", touchPoints: boundaryTine) == "time")
+
+        // Dead-center "on" stays "on".
+        let deadCenterOn = centerTouches(for: "on", aspectRatio: aspect)
+        #expect(Autocomplete.english.autocorrection(for: "on", touchPoints: deadCenterOn) == nil)
+
+        // Tapping 'o' right next to the 'i' boundary flips "on" -> "in", while "in" near 'o' stays "in".
+        // Landscape keys are ~2x wider horizontally, so the same physical edge distance is a tighter fraction.
+        let onEdgeFraction = aspect < 0.75 ? 0.49 : 0.48
+        var boundaryOn = deadCenterOn
+        boundaryOn[0] = shiftedTouch(from: "o", toward: "i", fraction: onEdgeFraction, aspectRatio: aspect)
+        #expect(Autocomplete.english.autocorrection(for: "on", touchPoints: boundaryOn) == "in")
+
+        var boundaryIn = centerTouches(for: "in", aspectRatio: aspect)
+        boundaryIn[0] = shiftedTouch(from: "i", toward: "o", fraction: onEdgeFraction, aspectRatio: aspect)
+        #expect(Autocomplete.english.autocorrection(for: "in", touchPoints: boundaryIn) == nil)
+    }
+
+    // "hum" dead-center stays "hum", while 'u' tapped near 'i' becomes "him".
+    let deadCenterHum = centerTouches(for: "hum")
+    #expect(Autocomplete.english.autocorrection(for: "hum", touchPoints: deadCenterHum) == nil)
+    var boundaryHum = deadCenterHum
+    boundaryHum[1] = shiftedTouch(from: "u", toward: "i", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "hum", touchPoints: boundaryHum) == "him")
+
+    // "jt" -> "it" works both at the j|i boundary and dead-center (unknown word).
+    var boundaryJt = centerTouches(for: "jt")
+    boundaryJt[0] = shiftedTouch(from: "j", toward: "i", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "jt", touchPoints: boundaryJt) == "it")
+    #expect(Autocomplete.english.autocorrection(for: "jt", touchPoints: centerTouches(for: "jt")) == "it")
+
+    // Respects user words, all-caps, and deliberate mid-sentence capitals.
+    var boundaryTine = centerTouches(for: "tine")
+    boundaryTine[2] = shiftedTouch(from: "n", toward: "m", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "TINE", touchPoints: boundaryTine) == nil)
+    #expect(Autocomplete.english.autocorrection(for: "I saw Tine", touchPoints: boundaryTine) == nil)
+    var custom = Autocomplete.english
+    custom.userWords = ["tine"]
+    #expect(custom.autocorrection(for: "tine", touchPoints: boundaryTine) == nil)
+}
+
+@Test func spatialTouchLocationDisambiguatesCompetingNeighbors() {
+    // "sone" has competing single-edit neighbors "done" (s->d) and "some" (n->m).
+    var sNearD = centerTouches(for: "sone")
+    sNearD[0] = shiftedTouch(from: "s", toward: "d", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "sone", touchPoints: sNearD) == "done")
+
+    var nNearM = centerTouches(for: "sone")
+    nNearM[2] = shiftedTouch(from: "n", toward: "m", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "sone", touchPoints: nNearM) == "some")
+}
+
+@Test func diagonalRowTwoToRowOneNeighborsDecodeContinuously() {
+    // Diagonal neighbors sit at 1.414u (beyond Phase 1's 1.2u hard cutoff) and decode cleanly with spatial touches.
+    var bNearG = centerTouches(for: "bood")
+    bNearG[0] = shiftedTouch(from: "b", toward: "g", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "bood", touchPoints: bNearG) == "good")
+
+    var zNearA = centerTouches(for: "znd")
+    zNearA[0] = shiftedTouch(from: "z", toward: "a", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "znd", touchPoints: zNearA) == "and")
+
+    var nNearH = centerTouches(for: "nello")
+    nNearH[0] = shiftedTouch(from: "n", toward: "h", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "nello", touchPoints: nNearH) == "hello")
+
+    var mNearL = centerTouches(for: "mook")
+    mNearL[0] = shiftedTouch(from: "m", toward: "l", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "mook", touchPoints: mNearL) == "look")
+
+    var cNearD = centerTouches(for: "cown")
+    cNearD[0] = shiftedTouch(from: "c", toward: "d", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "cown", touchPoints: cNearD) == "down")
+
+    var fNearV = centerTouches(for: "fery")
+    fNearV[0] = shiftedTouch(from: "f", toward: "v", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "fery", touchPoints: fNearV) == "very")
+}
+
+@Test func trieBeamSearchRecoversMultiErrorCombinations() {
+    // Transposition + spatial slip (missed by Phase 1's flat 1-2 edit enumeration).
+    #expect(Autocomplete.english.autocorrection(for: "tahr") == "that")
+    #expect(Autocomplete.english.autocorrection(for: "freinf") == "friend")
+    #expect(Autocomplete.english.autocorrection(for: "thakms") == "thanks")
+    #expect(Autocomplete.english.autocorrection(for: "becuasr") == "because")
+
+    // Transposition + boundary spatial slip beats a 1-edit alternative ("wahy" -> "what" over "way").
+    var wahyNearT = centerTouches(for: "wahy")
+    wahyNearT[3] = shiftedTouch(from: "y", toward: "t", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "wahy", touchPoints: wahyNearT) == "what")
+
+    // Omission + spatial slip.
+    #expect(Autocomplete.english.autocorrection(for: "tomoroe") == "tomorrow")
+    var thnkaNearS = centerTouches(for: "thnka")
+    thnkaNearS[4] = shiftedTouch(from: "a", toward: "s", fraction: 0.45)
+    #expect(Autocomplete.english.autocorrection(for: "thnka", touchPoints: thnkaNearS) == "thanks")
+
+    // Spatial boundary evidence can unlock a 2-edit candidate over a weaker 1-edit candidate.
+    var fuldNearC = centerTouches(for: "fuld")
+    fuldNearC[0] = shiftedTouch(from: "f", toward: "c", fraction: 0.48)
+    #expect(Autocomplete.english.autocorrection(for: "fuld") == "fold")
+    #expect(Autocomplete.english.autocorrection(for: "fuld", touchPoints: fuldNearC) == "could")
+}
+
+@Test func compactTrieFootprintStaysWithinExtensionMemoryBudget() {
+    #expect(Autocomplete.english.trieNodeCount > 50_000)
+    #expect(Autocomplete.english.trieMemoryFootprintBytes < 8_000_000)
+}
+
+@Test func spatialNextCharacterWeightsBlendPlausibleNeighborPrefix() throws {
+    // Dead-center 'j' only expands letters continuing "j..." (u, o, a, e), not 't' or 'n'.
+    let deadCenterJ = Autocomplete.english.nextCharacterWeights(
+        for: "j",
+        touchPoints: [Autocomplete.keyCenter(for: "j")]
+    )
+    #expect(deadCenterJ["t"] == nil)
+    #expect(deadCenterJ["n"] == nil)
+
+    // When 'j' was tapped near the 'i' boundary, likely continuations of "i" ('t', 'n', 's')
+    // are also boosted so the second tap still gets expanded targets for "it" / "in" / "is".
+    let jNearI = shiftedTouch(from: "j", toward: "i", fraction: 0.45)
+    let blended = Autocomplete.english.nextCharacterWeights(for: "j", touchPoints: [jNearI])
+    #expect(try #require(blended["t"]) > 0.08)
+    #expect(try #require(blended["n"]) > 0.15)
+    #expect(try #require(blended["s"]) > 0.07)
+    #expect(blended["y"] == nil)
 }

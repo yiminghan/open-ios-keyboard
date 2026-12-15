@@ -200,6 +200,37 @@ public enum KeyboardGeometry {
         )
     }
 
+    /// Converts a point in layout view coordinates (points) into layout key-grid units.
+    /// The visual center of a key placement maps exactly to `(placement.frame.midX, placement.frame.midY)`.
+    public static func touchPoint(
+        at point: CGPoint,
+        for layout: KeyboardLayout,
+        in size: CGSize,
+        keySpacing: CGSize,
+        edgeInsets: KeyboardEdgeInsets
+    ) -> TouchPoint? {
+        guard let metrics = GridMetrics(layout: layout, size: size, keySpacing: keySpacing, edgeInsets: edgeInsets) else {
+            return nil
+        }
+        return metrics.touchPoint(at: point)
+    }
+
+    public static func touchPoint(
+        at point: CGPoint,
+        for layout: KeyboardLayout,
+        in size: CGSize,
+        keySpacing: CGSize,
+        edgeInsets: CGSize = .zero
+    ) -> TouchPoint? {
+        touchPoint(
+            at: point,
+            for: layout,
+            in: size,
+            keySpacing: keySpacing,
+            edgeInsets: KeyboardEdgeInsets(horizontal: edgeInsets.width, vertical: edgeInsets.height)
+        )
+    }
+
     private struct GridMetrics {
         let size: CGSize
         let columns: CGFloat
@@ -218,6 +249,14 @@ public enum KeyboardGeometry {
             self.edgeInsets = edgeInsets
             self.unitWidth = (size.width - edgeInsets.left - edgeInsets.right + keySpacing.width) / self.columns
             self.unitHeight = (size.height - edgeInsets.top - edgeInsets.bottom + keySpacing.height) / self.rows
+        }
+
+        func touchPoint(at point: CGPoint) -> TouchPoint? {
+            guard unitWidth > 0, unitHeight > 0 else { return nil }
+            let gridX = Double((point.x - edgeInsets.left + keySpacing.width / 2) / unitWidth)
+            let gridY = Double((point.y - edgeInsets.top + keySpacing.height / 2) / unitHeight)
+            let aspectRatio = Double(unitHeight / unitWidth)
+            return TouchPoint(x: gridX, y: gridY, keyAspectRatio: aspectRatio)
         }
 
         func visualRect(for frame: CGRect) -> CGRect {
@@ -264,6 +303,7 @@ public enum KeyboardGeometry {
         let keyUnitHeight = frames[baseIndex].touchFrame.height
         guard keyUnitWidth > 0, keyUnitHeight > 0 else { return baseIndex }
 
+        let logNormalizer = log1p(1 / weightSmoothing)
         var best = (index: baseIndex, score: CGFloat.infinity)
         for (index, frame) in frames.enumerated() {
             guard case .character(let text) = frame.key.action else { continue }
@@ -274,8 +314,12 @@ public enum KeyboardGeometry {
             )
             let predictedWeight = text.count == 1 ? characterWeights[Character(text)] ?? 0 : 0
             let clampedWeight = predictedWeight.isNaN ? 0 : min(max(predictedWeight, 0), 1)
-            // Square root gives moderately likely letters more reach.
-            let score = distanceInKeyUnits - maxExpansionInKeyUnits * CGFloat(clampedWeight).squareRoot()
+            // Log-odds expansion gives multi-way likely continuations (e.g. 't', 's', 'n' after "i")
+            // strong invisible reach into unlikely neighbors ('y', 'w', 'h') while keeping visual centers fixed.
+            let expansion = clampedWeight > 0
+                ? maxExpansionInKeyUnits * CGFloat(log1p(clampedWeight / weightSmoothing) / logNormalizer)
+                : 0
+            let score = distanceInKeyUnits - expansion
             if score < best.score || (score == best.score && index == baseIndex) {
                 best = (index, score)
             }
@@ -283,8 +327,9 @@ public enum KeyboardGeometry {
         return best.index
     }
 
-    // Keep expansion below half a key to protect its center.
-    private static let maxExpansionInKeyUnits: CGFloat = 0.28
+    // Keep expansion well below half a key (0.5u) to protect every key's visual center.
+    private static let maxExpansionInKeyUnits: CGFloat = 0.34
+    private static let weightSmoothing: Double = 0.015
 }
 
 private extension Key {

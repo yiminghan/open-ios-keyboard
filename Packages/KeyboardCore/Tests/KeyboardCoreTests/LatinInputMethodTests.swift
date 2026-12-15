@@ -816,3 +816,152 @@ private struct SuggestingTypist {
     typist.type("itbis ")
     #expect(typist.text == "jt itwas it is ")
 }
+
+private func touchAtCenter(of character: Character, aspectRatio: Double = 1.0) -> TouchPoint {
+    var point = Autocomplete.keyCenter(for: character)!
+    point.keyAspectRatio = aspectRatio
+    return point
+}
+
+private func touchShifted(
+    from base: Character,
+    toward target: Character,
+    fraction: Double,
+    aspectRatio: Double = 1.0
+) -> TouchPoint {
+    let a = Autocomplete.keyCenter(for: base)!
+    let b = Autocomplete.keyCenter(for: target)!
+    return TouchPoint(
+        x: a.x + (b.x - a.x) * fraction,
+        y: a.y + (b.y - a.y) * fraction,
+        keyAspectRatio: aspectRatio
+    )
+}
+
+@Test func activeWordTouchesSynchronizeAcrossTypingBackspaceUndoAndContextJumps() {
+    var typist = SuggestingTypist(autocomplete: Autocomplete.english)
+
+    let pT = touchAtCenter(of: "t")
+    let pI = touchAtCenter(of: "i")
+    let pN = touchShifted(from: "n", toward: "m", fraction: 0.42)
+    let pE = touchAtCenter(of: "e")
+
+    func sendKey(_ key: KeyAction, touch: TouchPoint?) {
+        typist.time += 1
+        let edits = typist.method.handle(
+            .key(key),
+            context: InputContext(textBefore: typist.text, time: typist.time, touchPoint: touch)
+        )
+        typist.text = edits.applied(to: typist.text)
+    }
+
+    // Typing appends 1-to-1 touch coordinates (including nil for non-touch presses).
+    sendKey(.character("t"), touch: pT)
+    sendKey(.character("i"), touch: pI)
+    sendKey(.character("n"), touch: nil)
+    #expect(typist.method.activeWordTouches == [pT, pI, nil])
+
+    // Non-editing keys and host echoes preserve active word touch history.
+    sendKey(.shift, touch: nil)
+    typist.send(.contextChanged)
+    #expect(typist.method.activeWordTouches == [pT, pI, nil])
+
+    // Backspace pops the last touch coordinate.
+    sendKey(.backspace, touch: nil)
+    #expect(typist.method.activeWordTouches == [pT, pI])
+
+    // Continue typing with a boundary tap on 'n' near 'm' and 'e'.
+    sendKey(.character("n"), touch: pN)
+    sendKey(.character("e"), touch: pE)
+    #expect(typist.method.activeWordTouches == [pT, pI, pN, pE])
+    #expect(typist.method.state.wordSuggestions?.autocorrection?.replacement == "time")
+
+    // Space terminates the word, applies the spatial correction, and clears touch history.
+    sendKey(.space, touch: nil)
+    #expect(typist.text == "time ")
+    #expect(typist.method.activeWordTouches.isEmpty)
+
+    // Immediate backspace undoes the correction and keeps touch history cleared.
+    sendKey(.backspace, touch: nil)
+    #expect(typist.text == "tine")
+    #expect(typist.method.activeWordTouches.isEmpty)
+
+    // External cursor jump clears touch history.
+    sendKey(.space, touch: nil)
+    sendKey(.character("h"), touch: touchAtCenter(of: "h"))
+    sendKey(.character("i"), touch: touchAtCenter(of: "i"))
+    #expect(typist.method.activeWordTouches.count == 2)
+    typist.replaceHostTextSilently(with: "moved")
+    typist.send(.contextChanged)
+    #expect(typist.method.activeWordTouches.isEmpty)
+
+    // Accepting a suggestion clears touch history.
+    typist.replaceHostTextSilently(with: "")
+    typist.send(.contextChanged)
+    sendKey(.character("h"), touch: touchAtCenter(of: "h"))
+    sendKey(.character("e"), touch: touchAtCenter(of: "e"))
+    sendKey(.character("l"), touch: touchAtCenter(of: "l"))
+    #expect(typist.method.activeWordTouches.count == 3)
+    typist.send(.suggestion("hello"))
+    #expect(typist.method.activeWordTouches.isEmpty)
+}
+
+@Test func spatialTouchDecodingWorksEndToEndThroughKeyboardSession() {
+    let session = KeyboardSession(registry: InputModeRegistry(languages: [English()]))
+    session.traits.autocapitalization = .none
+    session.setAutocomplete(Autocomplete.english, forLanguage: English().id)
+    session.contextDidChange("")
+
+    var text = ""
+    var time = 0.0
+    func press(_ key: KeyAction, touch: TouchPoint? = nil) {
+        time += 1
+        text = session.press(key, contextBefore: text, at: time, touchPoint: touch).applied(to: text)
+    }
+
+    // Dead-center "tine" stays "tine".
+    for ch in "tine" {
+        press(.character(String(ch)), touch: touchAtCenter(of: ch, aspectRatio: 1.35))
+    }
+    press(.space)
+    #expect(text == "tine ")
+
+    // Boundary "tine" with 'n' tapped near 'm' becomes "time".
+    press(.character("t"), touch: touchAtCenter(of: "t", aspectRatio: 1.35))
+    press(.character("i"), touch: touchAtCenter(of: "i", aspectRatio: 1.35))
+    press(.character("n"), touch: touchShifted(from: "n", toward: "m", fraction: 0.42, aspectRatio: 1.35))
+    press(.character("e"), touch: touchAtCenter(of: "e", aspectRatio: 1.35))
+    press(.space)
+    #expect(text == "tine time ")
+
+    // Boundary "on" with 'o' right next to 'i' becomes "in", while dead-center "on" stays "on".
+    press(.character("o"), touch: touchShifted(from: "o", toward: "i", fraction: 0.48, aspectRatio: 1.35))
+    press(.character("n"), touch: touchAtCenter(of: "n", aspectRatio: 1.35))
+    press(.space)
+    #expect(text == "tine time in ")
+
+    press(.character("o"), touch: touchAtCenter(of: "o", aspectRatio: 1.35))
+    press(.character("n"), touch: touchAtCenter(of: "n", aspectRatio: 1.35))
+    press(.space)
+    #expect(text == "tine time in on ")
+
+    // Non-touch (nil) fallback preserves Phase 1 behavior ("jt " -> "it ").
+    press(.character("j"), touch: nil)
+    press(.character("t"), touch: nil)
+    press(.space)
+    #expect(text == "tine time in on it ")
+
+    // After typing "i", state.characterWeights expands 't', 's', 'n' (and not 'y');
+    // even if 'j' was tapped near 'i', 't'/'s'/'n' still receive hit-target boost.
+    press(.character("i"), touch: touchAtCenter(of: "i", aspectRatio: 1.35))
+    #expect((session.state.characterWeights["t"] ?? 0) > 0.15)
+    #expect((session.state.characterWeights["s"] ?? 0) > 0.14)
+    #expect((session.state.characterWeights["n"] ?? 0) > 0.35)
+    #expect(session.state.characterWeights["y"] == nil)
+    press(.space)
+
+    press(.character("j"), touch: touchShifted(from: "j", toward: "i", fraction: 0.45, aspectRatio: 1.35))
+    #expect((session.state.characterWeights["t"] ?? 0) > 0.08)
+    #expect((session.state.characterWeights["s"] ?? 0) > 0.07)
+    #expect((session.state.characterWeights["n"] ?? 0) > 0.15)
+}
