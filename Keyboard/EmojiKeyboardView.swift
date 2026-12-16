@@ -186,6 +186,14 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
         stickerView.showToast(message)
     }
 
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                stopRepeatingActions()
+            }
+        }
+    }
+
     func stopRepeatingActions() {
         backspaceButton.cancelRepeat()
     }
@@ -960,7 +968,25 @@ private final class EmojiBackspaceButton: UIView {
 
     private let pillView = UIView()
     private let imageView = UIImageView()
-    private var repeatTimer: Timer?
+    private weak var activeTouch: UITouch?
+    private lazy var repeatController = KeyRepeatController<ObjectIdentifier> { onTick in
+        let timer = Timer(
+            fire: Date(timeIntervalSinceNow: Self.repeatDelay),
+            interval: Self.repeatInterval,
+            repeats: true
+        ) { timer in
+            let shouldContinue = MainActor.assumeIsolated {
+                onTick()
+            }
+            if !shouldContinue {
+                timer.invalidate()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return {
+            timer.invalidate()
+        }
+    }
     private var isPressed = false {
         didSet {
             guard isPressed != oldValue else { return }
@@ -999,8 +1025,8 @@ private final class EmojiBackspaceButton: UIView {
     }
 
     func cancelRepeat() {
-        repeatTimer?.invalidate()
-        repeatTimer = nil
+        repeatController.cancel()
+        activeTouch = nil
         isPressed = false
     }
 
@@ -1027,33 +1053,61 @@ private final class EmojiBackspaceButton: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
         isPressed = true
-        onTrigger?()
-        startRepeat()
+        activeTouch = touch
+        repeatController.begin(
+            for: ObjectIdentifier(touch),
+            canContinue: { [weak self, weak touch] in
+                guard let self,
+                      let touch,
+                      self.isPressed,
+                      self.isVisibleInWindow,
+                      self.isUserInteractionEnabled,
+                      self.activeTouch === touch,
+                      Self.isActiveTouchPhase(touch.phase)
+                else { return false }
+                return true
+            },
+            onStale: { [weak self] _ in
+                self?.cancelRepeat()
+            },
+            onTrigger: { [weak self] in
+                self?.onTrigger?()
+            }
+        )
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        if !bounds.insetBy(dx: -24, dy: -24).contains(activeTouch.location(in: self)) {
+            cancelRepeat()
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        cancelRepeat()
+        if activeTouch == nil || touches.contains(where: { $0 === activeTouch }) {
+            cancelRepeat()
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        cancelRepeat()
+        if activeTouch == nil || touches.contains(where: { $0 === activeTouch }) {
+            cancelRepeat()
+        }
     }
 
-    private func startRepeat() {
-        repeatTimer?.invalidate()
-        let timer = Timer(
-            fire: Date(timeIntervalSinceNow: Self.repeatDelay),
-            interval: Self.repeatInterval,
-            repeats: true
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.isPressed else { return }
-                self.onTrigger?()
-            }
+    private var isVisibleInWindow: Bool {
+        window != nil && sequence(first: self as UIView, next: \.superview).allSatisfy { !$0.isHidden }
+    }
+
+    private static func isActiveTouchPhase(_ phase: UITouch.Phase) -> Bool {
+        switch phase {
+        case .began, .moved, .stationary:
+            true
+        default:
+            false
         }
-        RunLoop.main.add(timer, forMode: .common)
-        repeatTimer = timer
     }
 }
 
