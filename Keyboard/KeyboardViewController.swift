@@ -228,6 +228,18 @@ final class KeyboardViewController: UIInputViewController {
         loadAutocomplete()
         loadEmojiCatalog()
         observeSettingsChanges()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(hostWillResignActive),
+            name: .NSExtensionHostWillResignActive,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(hostWillResignActive),
+            name: .NSExtensionHostDidEnterBackground,
+            object: nil
+        )
 
         gutterView.onSelectAlignment = { [weak self] alignment in
             self?.setKeyboardAlignment(alignment, animated: true)
@@ -330,12 +342,20 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         CFNotificationCenterRemoveObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),
             Unmanaged.passUnretained(self).toOpaque(),
             CFNotificationName(KeyboardSettings.didChangeNotificationName as CFString),
             nil
         )
+    }
+
+    @objc private func hostWillResignActive() {
+        keyboardView.cancelTrackedTouches()
+        if emojiKeyboardView.superview != nil {
+            emojiKeyboardView.stopRepeatingActions()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -347,7 +367,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         keySoundPlayer.deactivate()
-        keyboardView.dismissMenu()
+        keyboardView.cancelTrackedTouches()
         if emojiPresentation != .hidden {
             emojiKeyboardView.stopRepeatingActions()
             emojiPresentation = .hidden
@@ -510,7 +530,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func openEmojiPicker() {
-        keyboardView.dismissMenu()
+        keyboardView.cancelTrackedTouches()
         apply(session.endComposition(contextBefore: contextBefore))
         ensureEmojiKeyboardMounted()
         emojiPresentation = .picker(originModeID: session.activeMode.id)
@@ -556,7 +576,7 @@ final class KeyboardViewController: UIInputViewController {
         case .picker(let id), .search(let id): id
         case .hidden: session.activeMode.id
         }
-        keyboardView.dismissMenu()
+        keyboardView.cancelTrackedTouches()
         searchSession = nil
         searchQuery = ""
         searchMarkedText = ""
@@ -567,7 +587,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func dismissEmoji() {
-        keyboardView.dismissMenu()
+        keyboardView.cancelTrackedTouches()
         emojiKeyboardView.stopRepeatingActions()
         searchSession = nil
         searchQuery = ""

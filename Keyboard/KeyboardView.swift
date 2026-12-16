@@ -103,7 +103,24 @@ final class KeyboardView: UIView {
     private var trackedTouches: [UITouch: TrackedTouch] = [:]
     private var activeCalloutTouch: UITouch?
     private var calloutDismissWorkItem: DispatchWorkItem?
-    private var repeatTimer: Timer?
+    private lazy var backspaceRepeat = KeyRepeatController<ObjectIdentifier> { onTick in
+        let timer = Timer(
+            fire: Date(timeIntervalSinceNow: Self.repeatDelay),
+            interval: Self.repeatInterval,
+            repeats: true
+        ) { timer in
+            let shouldContinue = MainActor.assumeIsolated {
+                onTick()
+            }
+            if !shouldContinue {
+                timer.invalidate()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return {
+            timer.invalidate()
+        }
+    }
     private let menuView = KeyMenuView()
     private var menuHoldTouch: UITouch?
     private var menuHoldWorkItem: DispatchWorkItem?
@@ -203,6 +220,21 @@ final class KeyboardView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                cancelTrackedTouches()
+            }
+        }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelTrackedTouches()
+        }
     }
 
     private func rebuildKeys() {
@@ -646,6 +678,7 @@ final class KeyboardView: UIView {
         calloutDismissWorkItem?.cancel()
         calloutDismissWorkItem = nil
         guard menuView.isHidden else {
+            stopRepeatingBackspace()
             if menuTouch == nil, let touch = touches.first {
                 menuTouch = touch
                 menuStaysOpenOnRelease = false
@@ -661,15 +694,16 @@ final class KeyboardView: UIView {
             trackedTouches[touch] = TrackedTouch(keyIndex: index, firesOnRelease: !isBackspace, lastPoint: location)
             activeCalloutTouch = touch
             setHighlighted(true, at: index)
-            if let index {
+            if let index, !isBackspace {
                 onKeyStroke?(.down, keys[index].action)
             }
             if index.map({ keys[$0].action == .globe }) ?? false {
                 scheduleMenuHold(for: touch)
             }
             if isBackspace {
-                onKeyPress?(.backspace, nil)
-                startRepeatingBackspace()
+                startRepeatingBackspace(for: touch)
+            } else {
+                stopRepeatingBackspace()
             }
         }
         updateCallout()
@@ -697,6 +731,8 @@ final class KeyboardView: UIView {
             }
             if !tracked.firesOnRelease {
                 stopRepeatingBackspace()
+            } else {
+                backspaceRepeat.cancel(for: ObjectIdentifier(touch))
             }
             setHighlighted(false, at: tracked.keyIndex)
             setHighlighted(true, at: index)
@@ -762,12 +798,16 @@ final class KeyboardView: UIView {
 
     private func openMenu(for touch: UITouch) {
         cancelMenuHold()
+        stopRepeatingBackspace()
         guard let index = trackedTouches[touch]?.keyIndex,
               let items = globeMenuItems?(),
               !items.isEmpty
         else { return }
         // The key stays highlighted while its menu is open, and the hold no longer presses it.
         trackedTouches[touch] = nil
+        for otherTouch in Array(trackedTouches.keys) {
+            release(otherTouch, fires: false)
+        }
         menuKeyIndex = index
         menuTouch = touch
         menuStaysOpenOnRelease = true
@@ -825,6 +865,7 @@ final class KeyboardView: UIView {
         if menuHoldTouch === touch {
             cancelMenuHold()
         }
+        backspaceRepeat.cancel(for: ObjectIdentifier(touch))
         guard let tracked = trackedTouches.removeValue(forKey: touch) else { return }
         setHighlighted(false, at: tracked.keyIndex)
         if fires, let index = tracked.keyIndex {
@@ -845,9 +886,10 @@ final class KeyboardView: UIView {
         }
     }
 
-    private func cancelTrackedTouches() {
+    func cancelTrackedTouches() {
         calloutDismissWorkItem?.cancel()
         calloutDismissWorkItem = nil
+        stopRepeatingBackspace()
         for touch in Array(trackedTouches.keys) {
             release(touch, fires: false)
         }
@@ -956,25 +998,46 @@ final class KeyboardView: UIView {
         keyViews[index].isHighlighted = isHighlighted
     }
 
-    private func startRepeatingBackspace() {
-        stopRepeatingBackspace()
-        let timer = Timer(
-            fire: Date(timeIntervalSinceNow: Self.repeatDelay),
-            interval: Self.repeatInterval,
-            repeats: true
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
+    private var isVisibleInWindow: Bool {
+        window != nil && sequence(first: self as UIView, next: \.superview).allSatisfy { !$0.isHidden }
+    }
+
+    private static func isActiveTouchPhase(_ phase: UITouch.Phase) -> Bool {
+        switch phase {
+        case .began, .moved, .stationary:
+            true
+        default:
+            false
+        }
+    }
+
+    private func startRepeatingBackspace(for touch: UITouch) {
+        backspaceRepeat.begin(
+            for: ObjectIdentifier(touch),
+            canContinue: { [weak self, weak touch] in
+                guard let self,
+                      let touch,
+                      self.isVisibleInWindow,
+                      self.isUserInteractionEnabled,
+                      Self.isActiveTouchPhase(touch.phase),
+                      let tracked = self.trackedTouches[touch],
+                      !tracked.firesOnRelease
+                else { return false }
+                return true
+            },
+            onStale: { [weak self, weak touch] _ in
+                guard let self, let touch, !Self.isActiveTouchPhase(touch.phase) else { return }
+                self.release(touch, fires: false)
+            },
+            onTrigger: { [weak self] in
                 self?.onKeyStroke?(.down, .backspace)
                 self?.onKeyPress?(.backspace, nil)
             }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        repeatTimer = timer
+        )
     }
 
     private func stopRepeatingBackspace() {
-        repeatTimer?.invalidate()
-        repeatTimer = nil
+        backspaceRepeat.cancel()
     }
 }
 
