@@ -13,6 +13,10 @@ final class KeyboardViewController: UIInputViewController {
 
     private static let barDockButtonWidth: CGFloat = 44
     private static let barDockInset: CGFloat = 56
+    private static let contentCenterFromBottom: CGFloat = 21.5
+    private static let pasteEdgeInset: CGFloat = 8
+    private static let pasteBarGap: CGFloat = 4
+    private static let fallbackCompactPasteWidth: CGFloat = 38
     private static let targetOuterSideMargin: CGFloat = 6.5
 
     private enum EmojiPresentation: Equatable {
@@ -28,6 +32,7 @@ final class KeyboardViewController: UIInputViewController {
     )
     private let emojiRecentsStore = EmojiRecentsStore(defaults: KeyboardViewController.localDefaults)
     private let textEmojiRecentsStore = TextEmojiRecentsStore(defaults: KeyboardViewController.localDefaults)
+    private var oneTimeCodeAutoSwitch = OneTimeCodeAutoSwitchTracker(defaults: KeyboardViewController.localDefaults)
     private lazy var pinyinPreferencesStore = PinyinNineKeyPreferenceStore(
         sharedDefaults: sharedDefaults,
         localDefaults: Self.localDefaults,
@@ -90,6 +95,7 @@ final class KeyboardViewController: UIInputViewController {
     private var keyboardAlignment: KeyboardAlignment = .full
     private var foldedWidth: CGFloat?
     private var lastOneHandedLayout: OneHandedLayout?
+    private var lastPasteButtonPresentation: PasteButtonPresentation = .hidden
     private lazy var session = KeyboardSession(
         registry: InputModeRegistry(languages: [
             English(),
@@ -106,6 +112,8 @@ final class KeyboardViewController: UIInputViewController {
     private let suggestionBar = SuggestionBar()
     private let candidateBar = CandidateBarView()
     private let emojiSearchBar = EmojiSearchBarView()
+    private lazy var labeledPasteControl = makePasteControl(displayMode: .iconAndLabel)
+    private lazy var compactPasteControl = makePasteControl(displayMode: .iconOnly)
     private lazy var emojiKeyboardView: EmojiKeyboardView = {
         let view = EmojiKeyboardView(catalog: emojiCatalog ?? .shared)
         view.isHidden = true
@@ -148,11 +156,21 @@ final class KeyboardViewController: UIInputViewController {
     private var dockRightConstraint: NSLayoutConstraint?
     private var barContentLeftConstraint: NSLayoutConstraint?
     private var barContentRightConstraint: NSLayoutConstraint?
+    private var labeledPasteCenterYConstraint: NSLayoutConstraint?
+    private var compactPasteCenterYConstraint: NSLayoutConstraint?
+    private var compactPasteRightConstraint: NSLayoutConstraint?
     private var gutterLeftConstraint: NSLayoutConstraint?
     private var gutterRightConstraint: NSLayoutConstraint?
 
     override func viewDidLoad() {
         super.viewDidLoad()
+
+        pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [
+            UTType.plainText.identifier,
+            UTType.utf8PlainText.identifier,
+            UTType.text.identifier,
+            UTType.url.identifier,
+        ])
 
         keyboardView.onKeyPress = { [weak self] key, touchPoint in
             self?.handle(key, touchPoint: touchPoint)
@@ -240,6 +258,18 @@ final class KeyboardViewController: UIInputViewController {
             name: .NSExtensionHostDidEnterBackground,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(pasteboardOrHostDidChange),
+            name: .NSExtensionHostDidBecomeActive,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(pasteboardOrHostDidChange),
+            name: UIPasteboard.changedNotification,
+            object: nil
+        )
 
         gutterView.onSelectAlignment = { [weak self] alignment in
             self?.setKeyboardAlignment(alignment, animated: true)
@@ -270,6 +300,8 @@ final class KeyboardViewController: UIInputViewController {
         dockContainer.addSubview(topBarContainer)
         topBarContainer.addSubview(suggestionBar)
         topBarContainer.addSubview(candidateBar)
+        topBarContainer.addSubview(labeledPasteControl)
+        topBarContainer.addSubview(compactPasteControl)
         topBarContainer.addSubview(emojiSearchBar)
         topBarContainer.addSubview(leftDockButton)
         topBarContainer.addSubview(rightDockButton)
@@ -281,6 +313,26 @@ final class KeyboardViewController: UIInputViewController {
         let dockRightConstraint = dockContainer.rightAnchor.constraint(equalTo: view.rightAnchor)
         let barContentLeftConstraint = suggestionBar.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor)
         let barContentRightConstraint = suggestionBar.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor)
+        let labeledPasteCenterYConstraint = labeledPasteControl.centerYAnchor.constraint(
+            equalTo: topBarContainer.bottomAnchor,
+            constant: -Self.contentCenterFromBottom
+        )
+        let labeledPasteMaxHeightConstraint = labeledPasteControl.heightAnchor.constraint(
+            lessThanOrEqualTo: topBarContainer.heightAnchor,
+            constant: -4
+        )
+        let compactPasteCenterYConstraint = compactPasteControl.centerYAnchor.constraint(
+            equalTo: topBarContainer.bottomAnchor,
+            constant: -Self.contentCenterFromBottom
+        )
+        let compactPasteMaxHeightConstraint = compactPasteControl.heightAnchor.constraint(
+            lessThanOrEqualTo: topBarContainer.heightAnchor,
+            constant: -4
+        )
+        let compactPasteRightConstraint = compactPasteControl.rightAnchor.constraint(
+            equalTo: topBarContainer.rightAnchor,
+            constant: -Self.pasteEdgeInset
+        )
         let gutterLeftConstraint = gutterView.leftAnchor.constraint(equalTo: view.leftAnchor)
         let gutterRightConstraint = gutterView.rightAnchor.constraint(equalTo: view.rightAnchor)
         // Below .required to avoid conflicts while iOS sizes the keyboard.
@@ -290,6 +342,11 @@ final class KeyboardViewController: UIInputViewController {
         dockRightConstraint.priority = .required - 1
         barContentLeftConstraint.priority = .required - 1
         barContentRightConstraint.priority = .required - 1
+        labeledPasteCenterYConstraint.priority = .required - 1
+        labeledPasteMaxHeightConstraint.priority = .required - 1
+        compactPasteCenterYConstraint.priority = .required - 1
+        compactPasteMaxHeightConstraint.priority = .required - 1
+        compactPasteRightConstraint.priority = .required - 1
         gutterLeftConstraint.priority = .required - 1
         gutterRightConstraint.priority = .required - 1
         self.barHeightConstraint = barHeightConstraint
@@ -298,6 +355,9 @@ final class KeyboardViewController: UIInputViewController {
         self.dockRightConstraint = dockRightConstraint
         self.barContentLeftConstraint = barContentLeftConstraint
         self.barContentRightConstraint = barContentRightConstraint
+        self.labeledPasteCenterYConstraint = labeledPasteCenterYConstraint
+        self.compactPasteCenterYConstraint = compactPasteCenterYConstraint
+        self.compactPasteRightConstraint = compactPasteRightConstraint
         self.gutterLeftConstraint = gutterLeftConstraint
         self.gutterRightConstraint = gutterRightConstraint
         NSLayoutConstraint.activate([
@@ -316,6 +376,12 @@ final class KeyboardViewController: UIInputViewController {
             candidateBar.rightAnchor.constraint(equalTo: suggestionBar.rightAnchor),
             candidateBar.topAnchor.constraint(equalTo: suggestionBar.topAnchor),
             candidateBar.bottomAnchor.constraint(equalTo: suggestionBar.bottomAnchor),
+            labeledPasteControl.centerXAnchor.constraint(equalTo: topBarContainer.centerXAnchor),
+            labeledPasteCenterYConstraint,
+            labeledPasteMaxHeightConstraint,
+            compactPasteRightConstraint,
+            compactPasteCenterYConstraint,
+            compactPasteMaxHeightConstraint,
             emojiSearchBar.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor),
             emojiSearchBar.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor),
             emojiSearchBar.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
@@ -358,10 +424,19 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    @objc private func pasteboardOrHostDidChange() {
+        render()
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         syncWithHost()
         keySoundPlayer.activate()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        autoSwitchForOneTimeCodeIfNeeded()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -438,6 +513,103 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: (any UITextInput)?) {
         super.textDidChange(textInput)
         syncWithHost()
+        autoSwitchForOneTimeCodeIfNeeded()
+    }
+
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        itemProviders.contains { provider in
+            provider.canLoadObject(ofClass: NSString.self)
+                || provider.canLoadObject(ofClass: NSURL.self)
+                || provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.text.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+        }
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        for provider in itemProviders {
+            if provider.canLoadObject(ofClass: NSString.self) {
+                _ = provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+                    guard let text = object as? String, !text.isEmpty else { return }
+                    Task { @MainActor [weak self] in
+                        self?.insertPastedText(text)
+                    }
+                }
+                return
+            }
+            if provider.canLoadObject(ofClass: NSURL.self) {
+                _ = provider.loadObject(ofClass: NSURL.self) { [weak self] object, _ in
+                    guard let url = object as? URL, !url.absoluteString.isEmpty else { return }
+                    let text = url.absoluteString
+                    Task { @MainActor [weak self] in
+                        self?.insertPastedText(text)
+                    }
+                }
+                return
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { [weak self] item, _ in
+                    let text: String? = switch item {
+                    case let string as String: string
+                    case let data as Data: String(data: data, encoding: .utf8)
+                    case let url as URL: url.absoluteString
+                    default: nil
+                    }
+                    guard let text, !text.isEmpty else { return }
+                    Task { @MainActor [weak self] in
+                        self?.insertPastedText(text)
+                    }
+                }
+                return
+            }
+        }
+    }
+
+    private func makePasteControl(displayMode: UIPasteControl.DisplayMode) -> UIPasteControl {
+        let config = UIPasteControl.Configuration()
+        config.displayMode = displayMode
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = .secondarySystemBackground
+        config.baseForegroundColor = .label
+        let control = UIPasteControl(configuration: config)
+        control.target = self
+        control.isHidden = true
+        control.translatesAutoresizingMaskIntoConstraints = false
+        control.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return control
+    }
+
+    private var hasPasteableClipboard: Bool {
+        guard hasFullAccess else { return false }
+        let pasteboard = UIPasteboard.general
+        return pasteboard.hasStrings || pasteboard.hasURLs
+    }
+
+    @MainActor
+    private func insertPastedText(_ text: String) {
+        guard !text.isEmpty else { return }
+        keySoundPlayer.play(.down, keyClass: .regular)
+        if session.state.composition != nil {
+            apply(session.endComposition(contextBefore: contextBefore))
+        }
+        textDocumentProxy.insertText(text)
+        apply(session.contextDidChange(contextBefore))
+    }
+
+    private func autoSwitchForOneTimeCodeIfNeeded() {
+        guard view.window != nil, emojiPresentation == .hidden else { return }
+        let isOneTimeCode = textDocumentProxy.textContentType == .oneTimeCode
+        guard oneTimeCodeAutoSwitch.shouldAutoSwitch(
+            isEnabled: settings.autoSwitchForOneTimeCode,
+            isOneTimeCodeField: isOneTimeCode,
+            documentIdentifier: textDocumentProxy.documentIdentifier
+        ) else {
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.advanceToNextInputMode()
+        }
     }
 
     private var isCompactHeight: Bool {
@@ -862,6 +1034,7 @@ final class KeyboardViewController: UIInputViewController {
         showsCandidateBar: Bool,
         overrideBarHeight: CGFloat? = nil,
         allowsFullWidthDockButtons: Bool = true,
+        pastePresentation: PasteButtonPresentation = .hidden,
         animated: Bool
     ) {
         let containerWidth = view.bounds.width
@@ -883,18 +1056,39 @@ final class KeyboardViewController: UIInputViewController {
         let activeBarHeight = showsFullWidthDockButtons ? max(barHeight, 44) : barHeight
         let desiredBarHeight = overrideBarHeight
             ?? ((showsCandidateBar || showsFullWidthDockButtons) ? activeBarHeight : 0)
+        let compactRightEdge: CGFloat = showsFullWidthDockButtons ? Self.barDockInset : Self.pasteEdgeInset
+        let compactIntrinsicWidth = compactPasteControl.intrinsicContentSize.width
+        let compactWidth = compactIntrinsicWidth > 0 && compactIntrinsicWidth != UIView.noIntrinsicMetric
+            ? compactIntrinsicWidth
+            : Self.fallbackCompactPasteWidth
+        let desiredBarLeftInset: CGFloat = showsFullWidthDockButtons ? Self.barDockInset : 0
+        let desiredBarRightInset: CGFloat = switch pastePresentation {
+        case .compact:
+            compactRightEdge + compactWidth + Self.pasteBarGap
+        case .labeled, .hidden:
+            showsFullWidthDockButtons ? Self.barDockInset : 0
+        }
+        let pasteCenterOffset = desiredBarHeight > 40 ? Self.contentCenterFromBottom : desiredBarHeight / 2
+
         let layoutChanged = oneHanded != lastOneHandedLayout
         let buttonsChanged = leftDockButton.isHidden == showsFullWidthDockButtons
         let barHeightChanged = barHeightConstraint?.constant != desiredBarHeight
-        guard layoutChanged || buttonsChanged || barHeightChanged else { return }
+        let pasteChanged = pastePresentation != lastPasteButtonPresentation
+            || barContentRightConstraint?.constant != -desiredBarRightInset
+            || compactPasteRightConstraint?.constant != -compactRightEdge
+            || labeledPasteCenterYConstraint?.constant != -pasteCenterOffset
+        guard layoutChanged || buttonsChanged || barHeightChanged || pasteChanged else { return }
         lastOneHandedLayout = oneHanded
+        lastPasteButtonPresentation = pastePresentation
 
         barHeightConstraint?.constant = desiredBarHeight
         leftDockButton.isHidden = !showsFullWidthDockButtons
         rightDockButton.isHidden = !showsFullWidthDockButtons
-        let barInset: CGFloat = showsFullWidthDockButtons ? Self.barDockInset : 0
-        barContentLeftConstraint?.constant = barInset
-        barContentRightConstraint?.constant = -barInset
+        barContentLeftConstraint?.constant = desiredBarLeftInset
+        barContentRightConstraint?.constant = -desiredBarRightInset
+        compactPasteRightConstraint?.constant = -compactRightEdge
+        labeledPasteCenterYConstraint?.constant = -pasteCenterOffset
+        compactPasteCenterYConstraint?.constant = -pasteCenterOffset
 
         dockLeftConstraint?.constant = oneHanded.contentMinX
         dockRightConstraint?.constant = -(containerWidth - oneHanded.contentMinX - oneHanded.contentWidth)
@@ -962,6 +1156,8 @@ final class KeyboardViewController: UIInputViewController {
             topBarContainer.isHidden = true
             keyboardView.isHidden = true
             emojiSearchBar.isHidden = true
+            labeledPasteControl.isHidden = true
+            compactPasteControl.isHidden = true
             ensureEmojiKeyboardMounted()
             emojiKeyboardView.isCompactHeight = isCompactHeight
             emojiKeyboardView.languageID = originModeID.language
@@ -971,6 +1167,7 @@ final class KeyboardViewController: UIInputViewController {
                 showsCandidateBar: true,
                 overrideBarHeight: max(barHeight, isCompactHeight ? 42 : 66),
                 allowsFullWidthDockButtons: false,
+                pastePresentation: .hidden,
                 animated: animatedOneHanded
             )
             updateKeysHeight(for: baseState)
@@ -993,6 +1190,8 @@ final class KeyboardViewController: UIInputViewController {
             keyboardView.isHidden = false
             candidateBar.isHidden = true
             suggestionBar.isHidden = true
+            labeledPasteControl.isHidden = true
+            compactPasteControl.isHidden = true
             emojiSearchBar.isHidden = false
             emojiSearchBar.isCompactHeight = isCompactHeight
             emojiSearchBar.model = EmojiSearchBarView.Model(
@@ -1018,6 +1217,7 @@ final class KeyboardViewController: UIInputViewController {
                 showsCandidateBar: true,
                 overrideBarHeight: searchBarHeight,
                 allowsFullWidthDockButtons: false,
+                pastePresentation: .hidden,
                 animated: animatedOneHanded
             )
             updateKeysHeight(for: searchState)
@@ -1077,9 +1277,28 @@ final class KeyboardViewController: UIInputViewController {
         case .remove(let word): "Remove “\(word)”"
         case nil: nil
         }
-        suggestionBar.isHidden = !candidateBar.isHidden || !showsTopBar || session.activeMode.language.id != Self.englishID
 
-        updateOneHandedLayout(showsCandidateBar: showsTopBar, animated: animatedOneHanded)
+        let showsSuggestionBar = candidateBar.isHidden && showsTopBar && session.activeMode.language.id == Self.englishID
+        let hasSuggestionContent = !(suggestions?.words.isEmpty ?? true)
+            || suggestions?.autocorrection != nil
+            || suggestions?.userWordAction != nil
+        let hasBarContent = !candidateBar.isHidden || (showsSuggestionBar && hasSuggestionContent)
+        let pastePresentation = PasteButtonPresentation.resolve(
+            hasFullAccess: hasFullAccess,
+            hasPasteableClipboard: hasPasteableClipboard,
+            isEmojiPresented: false,
+            isComposing: state.composition != nil,
+            hasBarContent: hasBarContent
+        )
+        labeledPasteControl.isHidden = pastePresentation != .labeled
+        compactPasteControl.isHidden = pastePresentation != .compact
+        suggestionBar.isHidden = !showsSuggestionBar || pastePresentation == .labeled
+
+        updateOneHandedLayout(
+            showsCandidateBar: showsTopBar || pastePresentation != .hidden,
+            pastePresentation: pastePresentation,
+            animated: animatedOneHanded
+        )
         updateKeysHeight(for: state)
         updateMechanicalChassisFrame()
     }

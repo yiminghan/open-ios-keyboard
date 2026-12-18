@@ -8,6 +8,7 @@ import Testing
     #expect(!settings.skipAllAutoCapitalization)
     #expect(settings.predictiveText)
     #expect(settings.personalizedLearning)
+    #expect(settings.autoSwitchForOneTimeCode)
     #expect(settings.allowsAutoShift)
     #expect(settings.allowsWordAutoCapitalization)
     #expect(settings.keyboardAlignment == .full)
@@ -59,6 +60,7 @@ import Testing
         skipAllAutoCapitalization: true,
         predictiveText: false,
         personalizedLearning: false,
+        autoSwitchForOneTimeCode: false,
         keyboardAlignment: .right,
         keySound: .creamy,
         keySoundVolume: 0.25,

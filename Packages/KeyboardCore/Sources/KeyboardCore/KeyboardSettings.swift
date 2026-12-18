@@ -16,6 +16,7 @@ public struct KeyboardSettings: Equatable, Sendable {
         public static let skipAllAutoCapitalization = "skipAllAutoCapitalization"
         public static let predictiveText = "predictiveText"
         public static let personalizedLearning = "personalizedLearning"
+        public static let autoSwitchForOneTimeCode = "autoSwitchForOneTimeCode"
         public static let keyboardAlignment = "keyboardAlignment"
         public static let keySound = "keySound"
         public static let keySoundVolume = "keySoundVolume"
@@ -26,6 +27,7 @@ public struct KeyboardSettings: Equatable, Sendable {
     public static let defaultAutoCapitalize = true
     public static let defaultPredictiveText = true
     public static let defaultPersonalizedLearning = true
+    public static let defaultAutoSwitchForOneTimeCode = true
     public static let defaultKeySound = KeySound.tactile
     public static let defaultKeySoundVolume = 0.7
     public static let defaultMechanicalKeycaps = false
@@ -41,6 +43,9 @@ public struct KeyboardSettings: Equatable, Sendable {
 
     /// Learns personal English phrase predictions and thumb touch offsets locally on device.
     public var personalizedLearning: Bool
+
+    /// Switches to the next keyboard on one-time verification code fields so iOS can AutoFill SMS codes.
+    public var autoSwitchForOneTimeCode: Bool
 
     /// Preferred horizontal alignment on wide screens.
     public var keyboardAlignment: KeyboardAlignment
@@ -62,6 +67,7 @@ public struct KeyboardSettings: Equatable, Sendable {
         skipAllAutoCapitalization: Bool = false,
         predictiveText: Bool = KeyboardSettings.defaultPredictiveText,
         personalizedLearning: Bool = KeyboardSettings.defaultPersonalizedLearning,
+        autoSwitchForOneTimeCode: Bool = KeyboardSettings.defaultAutoSwitchForOneTimeCode,
         keyboardAlignment: KeyboardAlignment = .full,
         keySound: KeySound = KeyboardSettings.defaultKeySound,
         keySoundVolume: Double = KeyboardSettings.defaultKeySoundVolume,
@@ -72,6 +78,7 @@ public struct KeyboardSettings: Equatable, Sendable {
         self.skipAllAutoCapitalization = skipAllAutoCapitalization
         self.predictiveText = predictiveText
         self.personalizedLearning = personalizedLearning
+        self.autoSwitchForOneTimeCode = autoSwitchForOneTimeCode
         self.keyboardAlignment = keyboardAlignment
         self.keySound = keySound
         self.keySoundVolume = min(max(keySoundVolume, 0), 1)
@@ -109,6 +116,8 @@ public struct KeyboardSettings: Equatable, Sendable {
         let predictiveText = (defaults.object(forKey: Key.predictiveText) as? Bool) ?? defaultPredictiveText
         let personalizedLearning = (defaults.object(forKey: Key.personalizedLearning) as? Bool)
             ?? defaultPersonalizedLearning
+        let autoSwitchForOneTimeCode = (defaults.object(forKey: Key.autoSwitchForOneTimeCode) as? Bool)
+            ?? defaultAutoSwitchForOneTimeCode
         let keySound = defaults.string(forKey: Key.keySound).flatMap(KeySound.init(rawValue:)) ?? defaultKeySound
         let mechanicalThemeSound = defaults.string(forKey: Key.mechanicalThemeSound).flatMap(KeySound.init(rawValue:))
         return KeyboardSettings(
@@ -116,6 +125,7 @@ public struct KeyboardSettings: Equatable, Sendable {
             skipAllAutoCapitalization: defaults.bool(forKey: Key.skipAllAutoCapitalization),
             predictiveText: predictiveText,
             personalizedLearning: personalizedLearning,
+            autoSwitchForOneTimeCode: autoSwitchForOneTimeCode,
             keyboardAlignment: alignment,
             keySound: keySound,
             keySoundVolume: (defaults.object(forKey: Key.keySoundVolume) as? Double) ?? defaultKeySoundVolume,
@@ -129,6 +139,7 @@ public struct KeyboardSettings: Equatable, Sendable {
         defaults?.set(skipAllAutoCapitalization, forKey: Key.skipAllAutoCapitalization)
         defaults?.set(predictiveText, forKey: Key.predictiveText)
         defaults?.set(personalizedLearning, forKey: Key.personalizedLearning)
+        defaults?.set(autoSwitchForOneTimeCode, forKey: Key.autoSwitchForOneTimeCode)
         defaults?.set(keyboardAlignment.rawValue, forKey: Key.keyboardAlignment)
         defaults?.set(keySound.rawValue, forKey: Key.keySound)
         defaults?.set(keySoundVolume, forKey: Key.keySoundVolume)

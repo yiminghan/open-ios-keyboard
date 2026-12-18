@@ -13,6 +13,8 @@ struct ContentView: View {
     private var skipAllAutoCapitalization = false
     @AppStorage(KeyboardSettings.Key.predictiveText, store: sharedDefaults)
     private var predictiveText = KeyboardSettings.defaultPredictiveText
+    @AppStorage(KeyboardSettings.Key.autoSwitchForOneTimeCode, store: sharedDefaults)
+    private var autoSwitchForOneTimeCode = KeyboardSettings.defaultAutoSwitchForOneTimeCode
     @AppStorage(KeyboardSettings.Key.keySound, store: sharedDefaults)
     private var keySoundRawValue = KeyboardSettings.defaultKeySound.rawValue
     @AppStorage(KeyboardSettings.Key.keySoundVolume, store: sharedDefaults)
@@ -119,13 +121,17 @@ struct ContentView: View {
                     }
                 }
 
-                Section("Typing") {
+                Section {
                     Toggle(isOn: autoCapitalizationBinding) {
                         Label("Auto-Capitalization", systemImage: "textformat")
                     }
 
                     Toggle(isOn: $predictiveText) {
                         Label("Predictive Text", systemImage: "text.bubble")
+                    }
+
+                    Toggle(isOn: $autoSwitchForOneTimeCode) {
+                        Label("Auto-Switch for Verification Codes", systemImage: "checkmark.shield")
                     }
 
                     NavigationLink {
@@ -145,6 +151,10 @@ struct ContentView: View {
                     } label: {
                         Label("Chinese 9-Key Learning", systemImage: "character.book.closed")
                     }
+                } header: {
+                    Text("Typing")
+                } footer: {
+                    Text("Automatically switches to the next keyboard on verification code fields so iOS can AutoFill SMS codes.")
                 }
 
                 Section {
@@ -168,6 +178,7 @@ struct ContentView: View {
             .onChange(of: autoCapitalize) { notifySettingsChanged() }
             .onChange(of: skipAllAutoCapitalization) { notifySettingsChanged() }
             .onChange(of: predictiveText) { notifySettingsChanged() }
+            .onChange(of: autoSwitchForOneTimeCode) { notifySettingsChanged() }
             .onChange(of: keySoundRawValue) { notifySettingsChanged() }
             .onChange(of: keySoundVolume) { notifySettingsChanged() }
             .onChange(of: mechanicalKeycaps) { notifySettingsChanged() }
