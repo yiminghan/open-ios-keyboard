@@ -23,6 +23,10 @@ struct ContentView: View {
     private var mechanicalKeycaps = KeyboardSettings.defaultMechanicalKeycaps
     @AppStorage(KeyboardSettings.Key.mechanicalThemeSound, store: sharedDefaults)
     private var mechanicalThemeSoundRawValue = KeyboardSettings.defaultKeySound.rawValue
+    @AppStorage(DictationSettings.Key.engine, store: sharedDefaults)
+    private var dictationEngineRawValue = DictationEngineKind.cloud.rawValue
+    @AppStorage(DictationSettings.Key.isEnabled, store: sharedDefaults)
+    private var dictationEnabled = true
 
     @State private var keyboardEnabled = Self.isKeyboardEnabled
     @State private var text = ""
@@ -88,6 +92,12 @@ struct ContentView: View {
         }
     }
 
+    private var dictationSummary: String {
+        guard dictationEnabled else { return "Off" }
+        let engine = DictationEngineKind(rawValue: dictationEngineRawValue) ?? .cloud
+        return engine.displayName
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -122,6 +132,16 @@ struct ContentView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        DictationSettingsView()
+                    } label: {
+                        LabeledContent {
+                            Text(dictationSummary)
+                                .lineLimit(1)
+                        } label: {
+                            Label("Voice Dictation", systemImage: "mic.fill")
+                        }
+                    }
                     Toggle(isOn: autoCapitalizationBinding) {
                         Label("Auto-Capitalization", systemImage: "textformat")
                     }

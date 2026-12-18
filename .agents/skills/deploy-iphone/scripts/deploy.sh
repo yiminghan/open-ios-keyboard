@@ -92,6 +92,12 @@ PY
 IFS=$'\t' read -r UDID DEVICE_NAME PRODUCT_TYPE <<< "$DEVICE_INFO"
 echo "Target device: $DEVICE_NAME ($PRODUCT_TYPE, $UDID)"
 
+if [[ -x "$REPO_ROOT/Tools/sync-local-env.sh" ]]; then
+  "$REPO_ROOT/Tools/sync-local-env.sh"
+elif [[ -f "$REPO_ROOT/Tools/sync-local-env.sh" ]]; then
+  bash "$REPO_ROOT/Tools/sync-local-env.sh"
+fi
+
 # In git worktrees where local signing edits aren't committed, fall back to the
 # DEVELOPMENT_TEAM configured in another worktree (e.g. the primary checkout).
 EXTRA_XCODE_ARGS=()
