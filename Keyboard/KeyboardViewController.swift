@@ -1008,6 +1008,7 @@ final class KeyboardViewController: UIInputViewController {
             keyboardView.layout = searchState.layout
             keyboardView.alternatives = searchState.alternatives
             keyboardView.hitTestCharacterWeights = [:]
+            keyboardView.hitTestSpaceWeight = 0
 
             let searchBarHeight = emojiSearchBar.preferredHeight(
                 forCompactHeight: isCompactHeight,
@@ -1037,6 +1038,7 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView.layout = state.layout
         keyboardView.alternatives = state.alternatives
         keyboardView.hitTestCharacterWeights = state.characterWeights
+        keyboardView.hitTestSpaceWeight = state.spaceWeight
         candidateBar.bottomVisualGap = keyboardView.topEdgeInset
 
         let showsTopBar = shouldShowTopBar(for: state, allowsAutocorrection: allowsAutocorrection)

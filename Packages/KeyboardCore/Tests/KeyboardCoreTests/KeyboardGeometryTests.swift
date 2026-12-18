@@ -481,3 +481,138 @@ func visualCenterOfEveryKeyStillPressesIt(weights: [Character: Double]) {
     #expect(key(at: slipIntoJ, in: keyFrames) == .character("j"))
     #expect(key(at: slipIntoJ, weights: weightsAfterI, in: keyFrames) == .character("n"))
 }
+
+@Test func spaceWeightExpandsSpacebarIntoDeadEndBottomRowEdgeAfterCompleteWord() throws {
+    let keyFrames = frames(.letters, showsGlobe: true)
+    let bTouch = try touchFrame(of: .character("b"), in: keyFrames)
+    let bVisual = try #require(keyFrames.first { $0.key.action == .character("b") }).visualFrame
+
+    let afterTry = Autocomplete.english.hitTestWeights(for: "try")
+    #expect(afterTry.space > 0.45)
+
+    // A tap near the bottom edge of 'b' (just above the spacebar) snaps to Space after "try",
+    // while tapping 'b's visual center still hits 'b'.
+    let bottomRimOfB = CGPoint(x: bTouch.midX, y: bTouch.maxY - bTouch.height * 0.12)
+    #expect(KeyboardGeometry.keyIndex(at: bottomRimOfB, in: keyFrames).map { keyFrames[$0].key.action } == .character("b"))
+    #expect(
+        KeyboardGeometry.keyIndex(
+            at: bottomRimOfB,
+            in: keyFrames,
+            characterWeights: afterTry.characters,
+            spaceWeight: afterTry.space
+        ).map { keyFrames[$0].key.action } == .space
+    )
+    let centerOfB = CGPoint(x: bVisual.midX, y: bVisual.midY)
+    #expect(
+        KeyboardGeometry.keyIndex(
+            at: centerOfB,
+            in: keyFrames,
+            characterWeights: afterTry.characters,
+            spaceWeight: afterTry.space
+        ).map { keyFrames[$0].key.action } == .character("b")
+    )
+
+    // Even at full spaceWeight = 1.0 (e.g. after "hello"), every key's visual center and all modifier keys stay protected.
+    for frame in keyFrames {
+        let center = CGPoint(x: frame.visualFrame.midX, y: frame.visualFrame.midY)
+        #expect(
+            KeyboardGeometry.keyIndex(at: center, in: keyFrames, characterWeights: [:], spaceWeight: 1.0)
+                .map { keyFrames[$0].key.action } == frame.key.action
+        )
+    }
+
+    // Valid continuation letters defend their keycaps: after "good" ("goodbye"), 'b' still wins inside its keycap.
+    let afterGood = Autocomplete.english.hitTestWeights(for: "good")
+    let lowerInsideB = CGPoint(x: bVisual.midX, y: bVisual.maxY - 2)
+    #expect(
+        KeyboardGeometry.keyIndex(
+            at: lowerInsideB,
+            in: keyFrames,
+            characterWeights: afterGood.characters,
+            spaceWeight: afterGood.space
+        ).map { keyFrames[$0].key.action } == .character("b")
+    )
+}
+
+@Test func commonSpaceBarHitTestingCasesAcrossLayoutsAndOrientations() throws {
+    let configs: [(size: CGSize, showsGlobe: Bool)] = [
+        (size, false),
+        (size, true),
+        (CGSize(width: 800, height: 160), false),
+        (CGSize(width: 800, height: 160), true),
+    ]
+
+    for config in configs {
+        let keyFrames = frames(.letters, showsGlobe: config.showsGlobe, in: config.size)
+        let space = try touchFrame(of: .space, in: keyFrames)
+
+        // Direct hits across the entire spacebar (left, center, right, top edge) always hit Space.
+        for xFraction in [0.05, 0.25, 0.5, 0.75, 0.95] as [CGFloat] {
+            let topEdge = CGPoint(x: space.minX + space.width * xFraction, y: space.minY + 0.5)
+            let mid = CGPoint(x: space.minX + space.width * xFraction, y: space.midY)
+            #expect(
+                KeyboardGeometry.keyIndex(
+                    at: topEdge,
+                    in: keyFrames,
+                    characterWeights: maxWeightForAllLetters,
+                    spaceWeight: 1.0
+                ).map { keyFrames[$0].key.action } == .space
+            )
+            #expect(
+                KeyboardGeometry.keyIndex(
+                    at: mid,
+                    in: keyFrames,
+                    characterWeights: maxWeightForAllLetters,
+                    spaceWeight: 0
+                ).map { keyFrames[$0].key.action } == .space
+            )
+        }
+
+        // After complete words with dead-end bottom-row keys ("try", "thank", "please"),
+        // tapping just above Space on c/v/b/n snaps to Space; during an incomplete prefix ("hel", "ca") or at word start, it stays on the letter.
+        let afterThank = Autocomplete.english.hitTestWeights(for: "thank")
+        let afterHel = Autocomplete.english.hitTestWeights(for: "hel")
+        let atStart = Autocomplete.english.hitTestWeights(for: "")
+        for letter in ["c", "v", "b", "n"] {
+            let letterTouch = try touchFrame(of: .character(letter), in: keyFrames)
+            let bottomRim = CGPoint(x: letterTouch.midX, y: letterTouch.maxY - letterTouch.height * 0.10)
+            #expect(
+                KeyboardGeometry.keyIndex(
+                    at: bottomRim,
+                    in: keyFrames,
+                    characterWeights: afterThank.characters,
+                    spaceWeight: afterThank.space
+                ).map { keyFrames[$0].key.action } == .space
+            )
+            #expect(
+                KeyboardGeometry.keyIndex(
+                    at: bottomRim,
+                    in: keyFrames,
+                    characterWeights: afterHel.characters,
+                    spaceWeight: afterHel.space
+                ).map { keyFrames[$0].key.action } == .character(letter)
+            )
+            #expect(
+                KeyboardGeometry.keyIndex(
+                    at: bottomRim,
+                    in: keyFrames,
+                    characterWeights: atStart.characters,
+                    spaceWeight: atStart.space
+                ).map { keyFrames[$0].key.action } == .character(letter)
+            )
+        }
+
+        // Adjacent bottom-row modifiers (emoji, return, globe, 123) never lose area to Space.
+        for frame in keyFrames where frame.key.action != .space {
+            if case .character = frame.key.action { continue }
+            let nearSpaceX: CGFloat = frame.touchFrame.maxX <= space.minX + 1
+                ? frame.touchFrame.maxX - 0.5
+                : frame.touchFrame.minX + 0.5
+            let edge = CGPoint(x: nearSpaceX, y: frame.touchFrame.midY)
+            #expect(
+                KeyboardGeometry.keyIndex(at: edge, in: keyFrames, characterWeights: [:], spaceWeight: 1.0)
+                    .map { keyFrames[$0].key.action } == frame.key.action
+            )
+        }
+    }
+}

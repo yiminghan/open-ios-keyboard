@@ -156,6 +156,8 @@ public struct InputMethodState: Equatable, Sendable {
     public var wordSuggestions: WordSuggestions?
     /// Next-character likelihoods from 0 to 1. Affect hit testing only.
     public var characterWeights: [Character: Double]
+    /// Word-finishing Space likelihood from 0 to 1. Affects hit testing only.
+    public var spaceWeight: Double
     /// Keeps keyboard height stable when composition starts or ends.
     public var reservesCandidateBar: Bool
 
@@ -166,6 +168,7 @@ public struct InputMethodState: Equatable, Sendable {
         alternatives: [Candidate] = [],
         wordSuggestions: WordSuggestions? = nil,
         characterWeights: [Character: Double] = [:],
+        spaceWeight: Double = 0,
         reservesCandidateBar: Bool = false
     ) {
         self.layout = layout
@@ -174,6 +177,7 @@ public struct InputMethodState: Equatable, Sendable {
         self.alternatives = alternatives
         self.wordSuggestions = wordSuggestions
         self.characterWeights = characterWeights
+        self.spaceWeight = spaceWeight
         self.reservesCandidateBar = reservesCandidateBar
     }
 

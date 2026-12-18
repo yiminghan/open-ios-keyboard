@@ -61,6 +61,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
     internal private(set) var activeWordTouches: [TouchPoint?] = []
     private var suggestions: WordSuggestions?
     private var characterWeights: [Character: Double] = [:]
+    private var spaceWeight: Double = 0
 
     private struct UndoableCorrection: Sendable {
         var typedWord: String
@@ -99,6 +100,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
             }),
             wordSuggestions: suggestions,
             characterWeights: page == .letters ? characterWeights : [:],
+            spaceWeight: page == .letters ? spaceWeight : 0,
             // Reserve the bar to keep keyboard height stable when autocorrection is active.
             reservesCandidateBar: autocomplete != nil && traits.allowsAutocorrection
         )
@@ -158,6 +160,7 @@ public struct LatinInputMethod: InputMethod, Sendable {
         guard let autocomplete, traits.allowsAutocorrection else {
             suggestions = nil
             characterWeights = [:]
+            spaceWeight = 0
             return
         }
         let context = contextForSuggestions
@@ -185,7 +188,9 @@ public struct LatinInputMethod: InputMethod, Sendable {
             autocorrection: autocorrection,
             userWordAction: userWordAction
         )
-        characterWeights = autocomplete.nextCharacterWeights(for: context, touchPoints: touches, alignment: alignment)
+        let hitTestWeights = autocomplete.hitTestWeights(for: context, touchPoints: touches, alignment: alignment)
+        characterWeights = hitTestWeights.characters
+        spaceWeight = hitTestWeights.space
     }
 
     private func formatNextWordPrediction(_ word: String, preservesListedCapitals: Bool) -> String {

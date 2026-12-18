@@ -611,18 +611,50 @@ public struct Autocomplete: Sendable {
         return Self.matchesIgnoringApostropheStyle(word, typed) ? nil : word
     }
 
+    public struct HitTestWeights: Equatable, Sendable {
+        public var characters: [Character: Double]
+        public var space: Double
+
+        public init(characters: [Character: Double] = [:], space: Double = 0) {
+            self.characters = characters
+            self.space = space
+        }
+    }
+
     public func nextCharacterWeights(
         for contextBefore: String,
         touchPoints: [TouchPoint?] = [],
         alignment: KeyboardAlignment = .full
     ) -> [Character: Double] {
+        hitTestWeights(for: contextBefore, touchPoints: touchPoints, alignment: alignment).characters
+    }
+
+    /// Returns a `0...1` likelihood that the next tap finishes the current word with Space.
+    public func spaceWeight(for contextBefore: String) -> Double {
+        hitTestWeights(for: contextBefore).space
+    }
+
+    /// Computes next-letter weights and word-finishing Space weight in a single pass for hit testing.
+    public func hitTestWeights(
+        for contextBefore: String,
+        touchPoints: [TouchPoint?] = [],
+        alignment: KeyboardAlignment = .full
+    ) -> HitTestWeights {
         let typed = Self.partialWord(in: contextBefore)
         if typed.isEmpty {
-            return Self.isAtWordStart(in: contextBefore) ? wordStartWeights(for: contextBefore) : [:]
+            let start = Self.isAtWordStart(in: contextBefore) ? wordStartWeights(for: contextBefore) : [:]
+            return HitTestWeights(characters: start, space: 0)
         }
         let prefix = Self.key(for: typed)
         var weights = LetterWeights()
-        addNextCharacterWeights(for: prefix, scale: 1.0, into: &weights)
+        let exactWeight = addNextCharacterWeights(for: prefix, scale: 1.0, into: &weights)
+        let space: Double
+        if exactWeight > 0, Self.isStandaloneWord(typed, in: contextBefore) {
+            let extensionWeight = weights.totalWeight
+            space = exactWeight / (exactWeight + extensionWeight)
+        } else {
+            space = 0
+        }
 
         // Error-tolerant spatial blending: when an early tap landed near a neighbor key's boundary
         // (e.g. 'j' tapped near 'i'), also expand the likely continuations of the intended prefix
@@ -639,26 +671,53 @@ public struct Autocomplete: Sendable {
                 )
             }
         }
-        return weights.normalized
+        return HitTestWeights(characters: weights.normalized, space: space)
     }
 
-    private func addNextCharacterWeights(for prefix: String, scale: Double, into weights: inout LetterWeights) {
+    @discardableResult
+    private func addNextCharacterWeights(for prefix: String, scale: Double, into weights: inout LetterWeights) -> Double {
         let offset = prefix.utf8.count
+        var exactWeight = 0.0
         for entry in entries.entries(withPrefix: prefix) {
-            weights.add(Self.weight(ofRank: entry.rank) * scale, toLetterAt: offset, of: entry.key)
+            let w = Self.weight(ofRank: entry.rank) * scale
+            if entry.key.utf8.count == offset {
+                if entry.rank < Self.autoReplaceMaxRank {
+                    exactWeight += w
+                }
+            } else {
+                weights.add(w, toLetterAt: offset, of: entry.key)
+            }
         }
         // Contractions also count apostrophe-less ("youl" -> "you'll"); before the apostrophe they counted above.
         for entry in contractionsWithoutApostrophe.entries(withPrefix: prefix)
         where entry.hasPassedApostrophe(atUTF8Offset: offset) {
-            weights.add(Self.weight(ofRank: entry.rank) * scale, toLetterAt: offset, of: entry.key)
+            let w = Self.weight(ofRank: entry.rank) * scale
+            if entry.key.utf8.count == offset {
+                if entry.rank < Self.autoReplaceMaxRank {
+                    exactWeight += w
+                }
+            } else {
+                weights.add(w, toLetterAt: offset, of: entry.key)
+            }
         }
         for key in userKeys where key.hasPrefix(prefix) {
-            weights.add(Self.weight(ofRank: Self.userWordRank) * scale, toLetterAt: offset, of: key)
+            let w = Self.weight(ofRank: Self.userWordRank) * scale
+            if key.utf8.count == offset {
+                exactWeight += w
+            } else {
+                weights.add(w, toLetterAt: offset, of: key)
+            }
         }
         for entry in userContractionsWithoutApostrophe
         where entry.hasPassedApostrophe(atUTF8Offset: offset) && entry.key.hasPrefix(prefix) {
-            weights.add(Self.weight(ofRank: entry.rank) * scale, toLetterAt: offset, of: entry.key)
+            let w = Self.weight(ofRank: entry.rank) * scale
+            if entry.key.utf8.count == offset {
+                exactWeight += w
+            } else {
+                weights.add(w, toLetterAt: offset, of: entry.key)
+            }
         }
+        return exactWeight
     }
 
     private func blendSpatialNeighborPrefixWeights(
@@ -943,8 +1002,8 @@ public struct Autocomplete: Sendable {
         if isMultiLetterAllCaps(typed) {
             return word.uppercased()
         }
-        // "iPhone" keeps its lowercase first letter even at the start of a sentence.
-        if preservesListedCapitals, word.first?.isLowercase == true, word.contains(where: \.isUppercase) {
+        // "iPhone" keeps its lowercase first letter even at the start of a sentence (single-word brands only).
+        if preservesListedCapitals, !word.contains(" "), word.first?.isLowercase == true, word.contains(where: \.isUppercase) {
             return word
         }
         let tail = preservesListedCapitals ? Substring(word.dropFirst()) : Substring(word.dropFirst().lowercased())
@@ -992,6 +1051,10 @@ public struct Autocomplete: Sendable {
     private static let bottomRowSpaceNeighbors: Set<UInt8> = [
         UInt8(ascii: "c"), UInt8(ascii: "v"), UInt8(ascii: "b"), UInt8(ascii: "n"), UInt8(ascii: "m"),
     ]
+    /// Keys directly above the center of the spacebar; used for 1-letter splits ("I"/"a") to avoid English prefixes (ac-, an-, am-, ic-, in-, im-).
+    private static let centerSpaceNeighbors: Set<UInt8> = [
+        UInt8(ascii: "v"), UInt8(ascii: "b"),
+    ]
 
     private static let apostrophes: Set<Character> = ["'", "’"]
     private static let openingPunctuation: Set<Character> = ["\"", "'", "(", "[", "{", "“", "‘"]
@@ -1024,6 +1087,7 @@ extension Autocomplete {
     private struct LetterWeights: Sendable {
         private var plain = [Double](repeating: 0, count: Autocomplete.plainLetters.count)
         private var other: [Character: Double] = [:]
+        private(set) var totalWeight: Double = 0
 
         mutating func add(_ weight: Double, toLetterAt offset: Int, of key: String) {
             let utf8 = key.utf8
@@ -1032,8 +1096,10 @@ extension Autocomplete {
             let byte = utf8[index]
             if Autocomplete.plainLetters.contains(byte) {
                 plain[Int(byte - Autocomplete.plainLetters.lowerBound)] += weight
+                totalWeight += weight
             } else if byte >= 0x80, key[index].isLetter {
                 other[key[index], default: 0] += weight
+                totalWeight += weight
             }
         }
 
@@ -1097,7 +1163,6 @@ extension Autocomplete {
         static let missingApostrophe = 0.05
         static let unfinishedWordPenalty = 0.1
         static let missedSpace = 0.55
-        static let spaceSlip = 0.85
         static let strongSingleWordMaxScore = 2.20
         static let rarityPerTenfold = 0.44
 
@@ -1146,16 +1211,19 @@ extension Autocomplete {
     private static let rareShortWordDominanceRatio = 600
     private static let rareThreeLetterMaxScore = 1.60
     private static let rareFourLetterMaxScore = 1.70
-    /// Word-splitting thresholds for missed spaces ("itwas" -> "it was") and bottom-row slips ("itbis" -> "it is").
+    /// Word-splitting thresholds for missed spaces ("itwas" -> "it was") and bottom-row slips ("trybagain" -> "try again").
     private static let minLengthForWordSplit = 4
-    private static let minLengthForSpaceSlipSplit = 5
+    private static let minLengthForSpaceSlipSplit = 4
     private static let directSplitMaxTwoLetterRank = 60
     private static let directSplitMaxWordRank = 1_000
     private static let directSplitMaxScore = 2.00
     private static let directSplitLongHalvesMaxScore = 2.30
-    private static let spaceSlipMaxTwoLetterRank = 50
-    private static let spaceSlipMaxWordRank = 400
-    private static let spaceSlipMaxScore = 2.10
+    private static let spaceSlipMaxTwoLetterRank = 160
+    private static let spaceSlipMaxWordRank = 1_200
+    private static let spaceSlipSingleLetterMaxScore = 2.45
+    private static let spaceSlipMaxScore = 2.15
+    private static let spaceSlipMixedHalvesMaxScore = 2.95
+    private static let spaceSlipLongHalvesMaxScore = 3.20
 
     @inline(__always)
     private func contextualDeltaLM(forRank rank: Int, isUserWord: Bool, context: LeftContext?) -> Double {
@@ -1333,7 +1401,13 @@ extension Autocomplete {
         } ?? false
 
         if !hasStrongSingleWord,
-           let split = splitCorrection(for: key, leftContext: leftContext, userContext: userContext),
+           let split = splitCorrection(
+               for: key,
+               touches: alignedTouches,
+               offsets: offsets,
+               leftContext: leftContext,
+               userContext: userContext
+           ),
            split.rawScore < rawUnfinishedWordScore {
             let words = [split.word] + nearby.map(\.word)
             return Corrections(words: words, replaceTyped: !hasDeliberateCapital)
@@ -2134,9 +2208,12 @@ extension Autocomplete {
     }
 
     /// Splits a run-together unknown word ("itwas" -> "it was") or replaces an interior bottom-row slip
-    /// ("itbis" -> "it is") into two high-frequency words using O(L) Trie lookups and internal/left LM deltas.
+    /// ("trybagain" -> "try again", "itbis" -> "it is") into two high-frequency words using O(L) Trie lookups,
+    /// spatial spacebar proximity when touch points are available, and internal/left LM deltas.
     private func splitCorrection(
         for key: String,
+        touches: [TouchPoint?],
+        offsets: SpatialKeyOffsets,
         leftContext: LeftContext?,
         userContext: UserContext
     ) -> Correction? {
@@ -2145,19 +2222,47 @@ extension Autocomplete {
               bytes.allSatisfy({ Self.plainLetters.contains($0) })
         else { return nil }
 
-        func commonHalf(_ range: Range<Int>, maxTwoLetterRank: Int, maxWordRank: Int) -> Entry? {
+        func commonHalf(
+            _ range: Range<Int>,
+            allowSingleLetter: Bool = false,
+            allowContraction: Bool = false,
+            maxTwoLetterRank: Int,
+            maxWordRank: Int
+        ) -> Entry? {
             let count = range.count
+            if count == 1 {
+                guard allowSingleLetter else { return nil }
+                let byte = bytes[range.lowerBound]
+                guard byte == UInt8(ascii: "a") || byte == UInt8(ascii: "i") else { return nil }
+                guard let nodeID = mainTrie.child(of: 0, for: byte) else { return nil }
+                let wordIdx = mainTrie.nodes[Int(nodeID)].bestWordIndex
+                guard wordIdx >= 0 else { return nil }
+                return entries.rawEntries[Int(wordIdx)]
+            }
             guard count >= 2 else { return nil }
             var current: UInt32 = 0
             for pos in range {
                 guard let next = mainTrie.child(of: current, for: bytes[pos]) else { return nil }
                 current = next
             }
-            let wordIdx = mainTrie.nodes[Int(current)].bestWordIndex
-            guard wordIdx >= 0 else { return nil }
-            let entry = entries.rawEntries[Int(wordIdx)]
-            guard !entry.word.contains(where: \.isUppercase) else { return nil }
+            let node = mainTrie.nodes[Int(current)]
             let rankLimit = count == 2 ? maxTwoLetterRank : maxWordRank
+            let plainEntry: Entry? = node.bestWordIndex >= 0 ? entries.rawEntries[Int(node.bestWordIndex)] : nil
+
+            if allowContraction, node.bestContractionIndex >= 0 {
+                let contraction = contractionsWithoutApostrophe.rawEntries[Int(node.bestContractionIndex)]
+                let contractionDominates = plainEntry == nil
+                    || plainEntry!.rank >= Self.contractionDominanceRatio * max(contraction.rank, 1)
+                let allowedCase = !contraction.word.contains(where: \.isUppercase)
+                    || contraction.word.hasPrefix("I'")
+                    || contraction.word.hasPrefix("I’")
+                if contractionDominates, allowedCase, contraction.rank < rankLimit {
+                    return contraction
+                }
+            }
+
+            guard let entry = plainEntry else { return nil }
+            guard !entry.word.contains(where: \.isUppercase) else { return nil }
             return entry.rank < rankLimit ? entry : nil
         }
 
@@ -2225,21 +2330,50 @@ extension Autocomplete {
         }
 
         guard bytes.count >= Self.minLengthForSpaceSlipSplit else { return nil }
+        let hasAlignedTouches = touches.count == bytes.count
         var bestSlip: Correction?
-        for slipIndex in 2...(bytes.count - 3) where Self.bottomRowSpaceNeighbors.contains(bytes[slipIndex]) {
+        for slipIndex in 1...(bytes.count - 2) where Self.bottomRowSpaceNeighbors.contains(bytes[slipIndex]) {
+            let leftLength = slipIndex
+            let rightLength = bytes.count - slipIndex - 1
+            let involvesSingleLetter = leftLength == 1 || rightLength == 1
+            if involvesSingleLetter {
+                guard leftLength + rightLength >= 3,
+                      Self.centerSpaceNeighbors.contains(bytes[slipIndex])
+                else { continue }
+            }
             guard let left = commonHalf(
                     0..<slipIndex,
+                    allowSingleLetter: involvesSingleLetter,
+                    allowContraction: true,
                     maxTwoLetterRank: Self.spaceSlipMaxTwoLetterRank,
                     maxWordRank: Self.spaceSlipMaxWordRank
                   ),
                   let right = commonHalf(
                     (slipIndex + 1)..<bytes.count,
+                    allowSingleLetter: involvesSingleLetter,
+                    allowContraction: true,
                     maxTwoLetterRank: Self.spaceSlipMaxTwoLetterRank,
                     maxWordRank: Self.spaceSlipMaxWordRank
                   )
             else { continue }
-            let rawScore = Cost.spaceSlip + Cost.rarity(ofRank: left.rank) + Cost.rarity(ofRank: right.rank)
-            guard rawScore <= Self.spaceSlipMaxScore else { continue }
+            let slipTouch = hasAlignedTouches ? touches[slipIndex] : nil
+            let slipCost = SpatialKeyModel.spaceSlipCost(
+                forLetterByte: bytes[slipIndex],
+                touch: slipTouch,
+                offsets: offsets
+            )
+            let rawScore = slipCost + Cost.rarity(ofRank: left.rank) + Cost.rarity(ofRank: right.rank)
+            let maxScore: Double
+            if involvesSingleLetter {
+                maxScore = Self.spaceSlipSingleLetterMaxScore
+            } else if leftLength >= 3 && rightLength >= 3 {
+                maxScore = Self.spaceSlipLongHalvesMaxScore
+            } else if leftLength >= 3 || rightLength >= 3 {
+                maxScore = Self.spaceSlipMixedHalvesMaxScore
+            } else {
+                maxScore = Self.spaceSlipMaxScore
+            }
+            guard rawScore <= maxScore else { continue }
             let ctxScore = rawScore + splitContextualDelta(left: left, right: right)
             let combined = left.word + " " + right.word
             if bestSlip == nil || (ctxScore, combined) < (bestSlip!.score, bestSlip!.word) {
