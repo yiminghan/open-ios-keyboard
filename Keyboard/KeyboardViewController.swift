@@ -17,7 +17,13 @@ final class KeyboardViewController: UIInputViewController {
     private static let pasteEdgeInset: CGFloat = 8
     private static let pasteBarGap: CGFloat = 4
     private static let fallbackCompactPasteWidth: CGFloat = 38
+    private static let micButtonWidth: CGFloat = 40
     private static let targetOuterSideMargin: CGFloat = 6.5
+
+    private struct PendingRawRevert: Equatable {
+        let insertedText: String
+        let rawReplacement: String
+    }
 
     private enum EmojiPresentation: Equatable {
         case hidden
@@ -92,6 +98,11 @@ final class KeyboardViewController: UIInputViewController {
     private var searchMarkedText = ""
 
     private var settings = KeyboardSettings()
+    private var dictationSettings = DictationSettings()
+    private var dictationState = DictationIPCState()
+    private var pendingRawRevert: PendingRawRevert?
+    private var dictationNotice: (message: String, isError: Bool)?
+    private var dictationBannerDismissTask: Task<Void, Never>?
     private var keyboardAlignment: KeyboardAlignment = .full
     private var foldedWidth: CGFloat?
     private var lastOneHandedLayout: OneHandedLayout?
@@ -114,6 +125,10 @@ final class KeyboardViewController: UIInputViewController {
     private let emojiSearchBar = EmojiSearchBarView()
     private lazy var labeledPasteControl = makePasteControl(displayMode: .iconAndLabel)
     private lazy var compactPasteControl = makePasteControl(displayMode: .iconOnly)
+    private let dictationBarView = DictationBarView()
+    private lazy var micBarButton = DictationMicButton { [weak self] in
+        self?.handleMicButtonTap()
+    }
     private lazy var emojiKeyboardView: EmojiKeyboardView = {
         let view = EmojiKeyboardView(catalog: emojiCatalog ?? .shared)
         view.isHidden = true
@@ -159,6 +174,7 @@ final class KeyboardViewController: UIInputViewController {
     private var labeledPasteCenterYConstraint: NSLayoutConstraint?
     private var compactPasteCenterYConstraint: NSLayoutConstraint?
     private var compactPasteRightConstraint: NSLayoutConstraint?
+    private var micButtonRightConstraint: NSLayoutConstraint?
     private var gutterLeftConstraint: NSLayoutConstraint?
     private var gutterRightConstraint: NSLayoutConstraint?
 
@@ -241,11 +257,28 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         settings = KeyboardSettings.load(from: sharedDefaults)
+        dictationSettings = DictationSettings.load(from: sharedDefaults)
+        dictationState = DictationIPC.loadState(from: sharedDefaults)
         keyboardAlignment = alignmentStore.load()
         foldedWidth = alignmentStore.loadFoldedWidth()
         loadAutocomplete()
         loadEmojiCatalog()
         observeSettingsChanges()
+        observeDictationChanges()
+
+        dictationBarView.onStop = { [weak self] in
+            self?.stopDictationFromKeyboard()
+        }
+        dictationBarView.onCancel = { [weak self] in
+            self?.cancelDictationFromKeyboard()
+        }
+        dictationBarView.onUseRaw = { [weak self] in
+            self?.revertLastCleanupToRaw()
+        }
+        dictationBarView.onDismissBanner = { [weak self] in
+            self?.dismissDictationBanner()
+        }
+        dictationBarView.isHidden = true
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(hostWillResignActive),
@@ -287,6 +320,8 @@ final class KeyboardViewController: UIInputViewController {
         suggestionBar.translatesAutoresizingMaskIntoConstraints = false
         candidateBar.translatesAutoresizingMaskIntoConstraints = false
         emojiSearchBar.translatesAutoresizingMaskIntoConstraints = false
+        dictationBarView.translatesAutoresizingMaskIntoConstraints = false
+        micBarButton.translatesAutoresizingMaskIntoConstraints = false
         keyboardView.translatesAutoresizingMaskIntoConstraints = false
         leftDockButton.translatesAutoresizingMaskIntoConstraints = false
         rightDockButton.translatesAutoresizingMaskIntoConstraints = false
@@ -305,6 +340,8 @@ final class KeyboardViewController: UIInputViewController {
         topBarContainer.addSubview(emojiSearchBar)
         topBarContainer.addSubview(leftDockButton)
         topBarContainer.addSubview(rightDockButton)
+        topBarContainer.addSubview(micBarButton)
+        topBarContainer.addSubview(dictationBarView)
         dockContainer.addSubview(keyboardView)
 
         let barHeightConstraint = topBarContainer.heightAnchor.constraint(equalToConstant: 0)
@@ -333,6 +370,7 @@ final class KeyboardViewController: UIInputViewController {
             equalTo: topBarContainer.rightAnchor,
             constant: -Self.pasteEdgeInset
         )
+        let micButtonRightConstraint = micBarButton.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor, constant: -6)
         let gutterLeftConstraint = gutterView.leftAnchor.constraint(equalTo: view.leftAnchor)
         let gutterRightConstraint = gutterView.rightAnchor.constraint(equalTo: view.rightAnchor)
         // Below .required to avoid conflicts while iOS sizes the keyboard.
@@ -347,6 +385,7 @@ final class KeyboardViewController: UIInputViewController {
         compactPasteCenterYConstraint.priority = .required - 1
         compactPasteMaxHeightConstraint.priority = .required - 1
         compactPasteRightConstraint.priority = .required - 1
+        micButtonRightConstraint.priority = .required - 1
         gutterLeftConstraint.priority = .required - 1
         gutterRightConstraint.priority = .required - 1
         self.barHeightConstraint = barHeightConstraint
@@ -358,6 +397,7 @@ final class KeyboardViewController: UIInputViewController {
         self.labeledPasteCenterYConstraint = labeledPasteCenterYConstraint
         self.compactPasteCenterYConstraint = compactPasteCenterYConstraint
         self.compactPasteRightConstraint = compactPasteRightConstraint
+        self.micButtonRightConstraint = micButtonRightConstraint
         self.gutterLeftConstraint = gutterLeftConstraint
         self.gutterRightConstraint = gutterRightConstraint
         NSLayoutConstraint.activate([
@@ -394,6 +434,14 @@ final class KeyboardViewController: UIInputViewController {
             rightDockButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
             rightDockButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
             rightDockButton.widthAnchor.constraint(equalToConstant: Self.barDockButtonWidth),
+            micButtonRightConstraint,
+            micBarButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            micBarButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+            micBarButton.widthAnchor.constraint(equalToConstant: Self.micButtonWidth),
+            dictationBarView.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor),
+            dictationBarView.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor),
+            dictationBarView.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            dictationBarView.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
             keyboardView.leftAnchor.constraint(equalTo: dockContainer.leftAnchor),
             keyboardView.rightAnchor.constraint(equalTo: dockContainer.rightAnchor),
             keyboardView.topAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
@@ -415,6 +463,12 @@ final class KeyboardViewController: UIInputViewController {
             CFNotificationName(KeyboardSettings.didChangeNotificationName as CFString),
             nil
         )
+        CFNotificationCenterRemoveObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            CFNotificationName(DictationIPC.stateDidChangeNotificationName as CFString),
+            nil
+        )
     }
 
     @objc private func hostWillResignActive() {
@@ -431,6 +485,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         syncWithHost()
+        syncDictationState()
         keySoundPlayer.activate()
     }
 
@@ -642,6 +697,9 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handle(_ key: KeyAction, touchPoint: TouchPoint? = nil) {
+        if pendingRawRevert != nil || dictationNotice != nil {
+            dismissDictationBanner()
+        }
         if case .search = emojiPresentation {
             handleEmojiSearchKey(key, touchPoint: touchPoint)
             return
@@ -927,6 +985,212 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private func observeDictationChanges() {
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            Self.dictationStateDidChangeCallback,
+            DictationIPC.stateDidChangeNotificationName as CFString,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    private static let dictationStateDidChangeCallback: CFNotificationCallback = { _, observer, _, _, _ in
+        guard let observer else { return }
+        let controller = Unmanaged<KeyboardViewController>.fromOpaque(observer).takeUnretainedValue()
+        Task { @MainActor [weak controller] in
+            controller?.syncDictationState()
+        }
+    }
+
+    private var canShowDictationMic: Bool {
+        guard dictationSettings.isEnabled else { return false }
+        if textDocumentProxy.isSecureTextEntry == true { return false }
+        if let contentType = textDocumentProxy.textContentType,
+           contentType == .password || contentType == .newPassword {
+            return false
+        }
+        return true
+    }
+
+    private var currentDictationBarMode: DictationBarView.Mode {
+        let now = Date().timeIntervalSince1970
+        let isFresh = (now - dictationState.updatedAt) < 120
+        if isFresh {
+            switch dictationState.phase {
+            case .listening:
+                return .listening(
+                    partialText: dictationState.partialTranscript,
+                    audioLevel: dictationState.audioLevel
+                )
+            case .transcribing:
+                return .processing(status: "Transcribing…")
+            case .cleaningUp:
+                return .processing(status: "Polishing…")
+            case .error:
+                if let msg = dictationState.errorMessage, !msg.isEmpty, (now - dictationState.updatedAt) < 12 {
+                    return .notice(message: msg, isError: true)
+                }
+            case .idle, .ready:
+                break
+            }
+        }
+        if let notice = dictationNotice {
+            return .notice(message: notice.message, isError: notice.isError)
+        }
+        if pendingRawRevert != nil {
+            return .revertCleanup
+        }
+        return .hidden
+    }
+
+    private func handleMicButtonTap() {
+        keySoundPlayer.play(.down, keyClass: .regular)
+        dismissDictationBanner()
+
+        guard hasFullAccess else {
+            showDictationNotice("Allow Full Access in Settings for Voice Dictation", isError: true)
+            return
+        }
+
+        dictationState = DictationIPC.loadState(from: sharedDefaults)
+        if dictationState.phase == .listening {
+            stopDictationFromKeyboard()
+            return
+        }
+
+        let langID = session.activeMode.language.id
+        if dictationState.isReadyForInPlaceDictation() {
+            DictationIPC.sendCommand(.start, keyboardLanguageID: langID, to: sharedDefaults)
+            dictationState.phase = .listening
+            dictationState.partialTranscript = ""
+            dictationState.updatedAt = Date().timeIntervalSince1970
+            render()
+            return
+        }
+
+        if let url = DictationDeepLink.url(languageID: langID) {
+            openContainingApp(url)
+        }
+    }
+
+    private func stopDictationFromKeyboard() {
+        keySoundPlayer.play(.down, keyClass: .regular)
+        DictationIPC.sendCommand(.stop, to: sharedDefaults)
+        dictationState.phase = .transcribing
+        dictationState.updatedAt = Date().timeIntervalSince1970
+        render()
+    }
+
+    private func cancelDictationFromKeyboard() {
+        keySoundPlayer.play(.down, keyClass: .backspace)
+        DictationIPC.sendCommand(.cancel, to: sharedDefaults)
+        dictationState.phase = .idle
+        dictationState.partialTranscript = ""
+        dictationState.updatedAt = Date().timeIntervalSince1970
+        render()
+    }
+
+    private func syncDictationState() {
+        dictationSettings = DictationSettings.load(from: sharedDefaults)
+        let latest = DictationIPC.loadState(from: sharedDefaults)
+        dictationState = latest
+
+        let now = Date().timeIntervalSince1970
+        if latest.phase == .ready,
+           !latest.transcriptID.isEmpty,
+           !latest.finalTranscript.isEmpty,
+           (now - latest.updatedAt) < 120,
+           DictationIPC.lastConsumedTranscriptID(from: sharedDefaults) != latest.transcriptID {
+            DictationIPC.markTranscriptConsumed(latest.transcriptID, in: sharedDefaults)
+            insertDictatedTranscript(latest)
+        }
+
+        render()
+    }
+
+    private func insertDictatedTranscript(_ state: DictationIPCState) {
+        apply(session.endComposition(contextBefore: contextBefore))
+        let before = contextBefore
+        let needsLeadingSpace = shouldPrependSpace(before: before, inserting: state.finalTranscript)
+        let textToInsert = needsLeadingSpace ? " " + state.finalTranscript : state.finalTranscript
+        textDocumentProxy.insertText(textToInsert)
+        apply(session.contextDidChange(contextBefore))
+
+        if !state.rawTranscript.isEmpty, state.rawTranscript != state.finalTranscript {
+            let rawReplacement = needsLeadingSpace ? " " + state.rawTranscript : state.rawTranscript
+            pendingRawRevert = PendingRawRevert(
+                insertedText: textToInsert,
+                rawReplacement: rawReplacement
+            )
+            scheduleDictationBannerDismiss(afterSeconds: 7)
+        }
+    }
+
+    private func revertLastCleanupToRaw() {
+        guard let pending = pendingRawRevert else { return }
+        keySoundPlayer.play(.down, keyClass: .regular)
+        for _ in pending.insertedText {
+            textDocumentProxy.deleteBackward()
+        }
+        textDocumentProxy.insertText(pending.rawReplacement)
+        apply(session.contextDidChange(contextBefore))
+        dismissDictationBanner()
+    }
+
+    private func showDictationNotice(_ message: String, isError: Bool) {
+        dictationNotice = (message, isError)
+        render()
+        scheduleDictationBannerDismiss(afterSeconds: 4)
+    }
+
+    private func dismissDictationBanner() {
+        dictationBannerDismissTask?.cancel()
+        dictationBannerDismissTask = nil
+        pendingRawRevert = nil
+        dictationNotice = nil
+        render()
+    }
+
+    private func scheduleDictationBannerDismiss(afterSeconds seconds: TimeInterval) {
+        dictationBannerDismissTask?.cancel()
+        dictationBannerDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.dismissDictationBanner()
+            }
+        }
+    }
+
+    private func shouldPrependSpace(before: String, inserting text: String) -> Bool {
+        guard let last = before.unicodeScalars.last, let first = text.unicodeScalars.first else {
+            return false
+        }
+        let isBeforeASCIIWordOrPunct = last.isASCII && (CharacterSet.alphanumerics.contains(last) || ".!?,;:".unicodeScalars.contains(last))
+        let isInsertingASCIIWord = first.isASCII && CharacterSet.alphanumerics.contains(first)
+        return isBeforeASCIIWordOrPunct && isInsertingASCIIWord
+    }
+
+    private func openContainingApp(_ url: URL) {
+        var responder: UIResponder? = self
+        while let current = responder {
+            // Check specifically for UIApplication: UIScene precedes it in the responder chain and
+            // shares the `openURL:options:completionHandler:` selector, but expects
+            // UIScene.OpenExternalURLOptions instead of an NSDictionary.
+            if current is UIApplication {
+                let opener = current as AnyObject
+                opener.openURL?(url, options: [:], completionHandler: nil)
+                return
+            }
+            responder = current.next
+        }
+        if let scene = view.window?.windowScene {
+            scene.open(url, options: nil, completionHandler: nil)
+        }
+    }
+
     private func performUserWordAction() {
         guard var autocomplete, let action = session.state.wordSuggestions?.userWordAction else { return }
         switch action {
@@ -960,6 +1224,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func syncWithHost() {
         settings = KeyboardSettings.load(from: sharedDefaults)
+        dictationSettings = DictationSettings.load(from: sharedDefaults)
         // Without Full Access the app's setting is unreadable, so the sound could never be turned off.
         keySoundPlayer.configure(
             sound: hasFullAccess ? settings.keySound : .off,
@@ -1018,6 +1283,12 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func shouldShowTopBar(for state: InputMethodState, allowsAutocorrection: Bool) -> Bool {
+        if currentDictationBarMode != .hidden {
+            return true
+        }
+        if canShowDictationMic {
+            return true
+        }
         let reservesPendingAutocompleteBar = autocomplete == nil
             && allowsAutocorrection
             && session.activeMode.language.id == Self.englishID
@@ -1035,6 +1306,7 @@ final class KeyboardViewController: UIInputViewController {
         overrideBarHeight: CGFloat? = nil,
         allowsFullWidthDockButtons: Bool = true,
         pastePresentation: PasteButtonPresentation = .hidden,
+        showsMicButton: Bool = false,
         animated: Bool
     ) {
         let containerWidth = view.bounds.width
@@ -1056,7 +1328,14 @@ final class KeyboardViewController: UIInputViewController {
         let activeBarHeight = showsFullWidthDockButtons ? max(barHeight, 44) : barHeight
         let desiredBarHeight = overrideBarHeight
             ?? ((showsCandidateBar || showsFullWidthDockButtons) ? activeBarHeight : 0)
-        let compactRightEdge: CGFloat = showsFullWidthDockButtons ? Self.barDockInset : Self.pasteEdgeInset
+        let micRightEdge: CGFloat = showsFullWidthDockButtons ? Self.barDockInset : 6
+        let desiredMicRight = -micRightEdge
+        let micTrailingInset: CGFloat = showsMicButton
+            ? micRightEdge + Self.micButtonWidth + Self.pasteBarGap
+            : (showsFullWidthDockButtons ? Self.barDockInset : 0)
+        let compactRightEdge: CGFloat = showsMicButton
+            ? micTrailingInset
+            : (showsFullWidthDockButtons ? Self.barDockInset : Self.pasteEdgeInset)
         let compactIntrinsicWidth = compactPasteControl.intrinsicContentSize.width
         let compactWidth = compactIntrinsicWidth > 0 && compactIntrinsicWidth != UIView.noIntrinsicMetric
             ? compactIntrinsicWidth
@@ -1066,12 +1345,14 @@ final class KeyboardViewController: UIInputViewController {
         case .compact:
             compactRightEdge + compactWidth + Self.pasteBarGap
         case .labeled, .hidden:
-            showsFullWidthDockButtons ? Self.barDockInset : 0
+            micTrailingInset
         }
         let pasteCenterOffset = desiredBarHeight > 40 ? Self.contentCenterFromBottom : desiredBarHeight / 2
 
         let layoutChanged = oneHanded != lastOneHandedLayout
         let buttonsChanged = leftDockButton.isHidden == showsFullWidthDockButtons
+            || micBarButton.isHidden == showsMicButton
+            || micButtonRightConstraint?.constant != desiredMicRight
         let barHeightChanged = barHeightConstraint?.constant != desiredBarHeight
         let pasteChanged = pastePresentation != lastPasteButtonPresentation
             || barContentRightConstraint?.constant != -desiredBarRightInset
@@ -1084,6 +1365,8 @@ final class KeyboardViewController: UIInputViewController {
         barHeightConstraint?.constant = desiredBarHeight
         leftDockButton.isHidden = !showsFullWidthDockButtons
         rightDockButton.isHidden = !showsFullWidthDockButtons
+        micBarButton.isHidden = !showsMicButton
+        micButtonRightConstraint?.constant = desiredMicRight
         barContentLeftConstraint?.constant = desiredBarLeftInset
         barContentRightConstraint?.constant = -desiredBarRightInset
         compactPasteRightConstraint?.constant = -compactRightEdge
@@ -1158,6 +1441,7 @@ final class KeyboardViewController: UIInputViewController {
             emojiSearchBar.isHidden = true
             labeledPasteControl.isHidden = true
             compactPasteControl.isHidden = true
+            dictationBarView.mode = .hidden
             ensureEmojiKeyboardMounted()
             emojiKeyboardView.isCompactHeight = isCompactHeight
             emojiKeyboardView.languageID = originModeID.language
@@ -1168,6 +1452,7 @@ final class KeyboardViewController: UIInputViewController {
                 overrideBarHeight: max(barHeight, isCompactHeight ? 42 : 66),
                 allowsFullWidthDockButtons: false,
                 pastePresentation: .hidden,
+                showsMicButton: false,
                 animated: animatedOneHanded
             )
             updateKeysHeight(for: baseState)
@@ -1192,6 +1477,7 @@ final class KeyboardViewController: UIInputViewController {
             suggestionBar.isHidden = true
             labeledPasteControl.isHidden = true
             compactPasteControl.isHidden = true
+            dictationBarView.mode = .hidden
             emojiSearchBar.isHidden = false
             emojiSearchBar.isCompactHeight = isCompactHeight
             emojiSearchBar.model = EmojiSearchBarView.Model(
@@ -1218,6 +1504,7 @@ final class KeyboardViewController: UIInputViewController {
                 overrideBarHeight: searchBarHeight,
                 allowsFullWidthDockButtons: false,
                 pastePresentation: .hidden,
+                showsMicButton: false,
                 animated: animatedOneHanded
             )
             updateKeysHeight(for: searchState)
@@ -1278,25 +1565,40 @@ final class KeyboardViewController: UIInputViewController {
         case nil: nil
         }
 
-        let showsSuggestionBar = candidateBar.isHidden && showsTopBar && session.activeMode.language.id == Self.englishID
+        let dictationMode = currentDictationBarMode
+        dictationBarView.mode = dictationMode
+        let showsDictationOverlay = dictationMode != .hidden
+        let showsMicButton = canShowDictationMic && !showsDictationOverlay
+        micBarButton.isWarm = dictationState.isReadyForInPlaceDictation()
+        micBarButton.isListening = dictationState.phase == .listening
+
+        let showsSuggestionBar = !showsDictationOverlay && candidateBar.isHidden && showsTopBar && session.activeMode.language.id == Self.englishID
         let hasSuggestionContent = !(suggestions?.words.isEmpty ?? true)
             || suggestions?.autocorrection != nil
             || suggestions?.userWordAction != nil
         let hasBarContent = !candidateBar.isHidden || (showsSuggestionBar && hasSuggestionContent)
-        let pastePresentation = PasteButtonPresentation.resolve(
-            hasFullAccess: hasFullAccess,
-            hasPasteableClipboard: hasPasteableClipboard,
-            isEmojiPresented: false,
-            isComposing: state.composition != nil,
-            hasBarContent: hasBarContent
-        )
+        let pastePresentation: PasteButtonPresentation = showsDictationOverlay
+            ? .hidden
+            : PasteButtonPresentation.resolve(
+                hasFullAccess: hasFullAccess,
+                hasPasteableClipboard: hasPasteableClipboard,
+                isEmojiPresented: false,
+                isComposing: state.composition != nil,
+                hasBarContent: hasBarContent
+            )
+
+        if showsDictationOverlay {
+            candidateBar.isHidden = true
+        }
         labeledPasteControl.isHidden = pastePresentation != .labeled
         compactPasteControl.isHidden = pastePresentation != .compact
         suggestionBar.isHidden = !showsSuggestionBar || pastePresentation == .labeled
 
         updateOneHandedLayout(
             showsCandidateBar: showsTopBar || pastePresentation != .hidden,
+            allowsFullWidthDockButtons: !showsDictationOverlay,
             pastePresentation: pastePresentation,
+            showsMicButton: showsMicButton,
             animated: animatedOneHanded
         )
         updateKeysHeight(for: state)
@@ -1320,6 +1622,11 @@ final class KeyboardViewController: UIInputViewController {
             }
         }
     }
+}
+
+@objc private protocol ExtensionURLOpening {
+    @objc(openURL:options:completionHandler:)
+    optional func openURL(_ url: URL, options: [AnyHashable: Any], completionHandler: ((Bool) -> Void)?)
 }
 
 private extension UIReturnKeyType {

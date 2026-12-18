@@ -5,3 +5,9 @@ DerivedData/
 .swiftpm/
 xcuserdata/
 *.xcuserstate
+
+# Local API keys & secrets (never commit)
+.env
+.env.*
+!.env.example
+Config/LocalSecrets.xcconfig
