@@ -28,6 +28,16 @@ enum SpatialKeyModel {
     /// Threshold for adjacent-key extra-letter deletion classification when no touch point is given.
     static let adjacentKeyMaxDistance: Double = 1.45
 
+    /// Horizontal span `[minX, maxX]` and center `y` of the spacebar in 1×1 key-grid units
+    /// across QWERTY bottom-row layouts (without globe: `2.50...7.50`; with globe: `3.55...7.75`).
+    static let spaceMinX: Double = 2.50
+    static let spaceMaxX: Double = 7.75
+    static let spaceCenterY: Double = 3.50
+    /// Minimum spatial prior cost when a bottom-row tap sits right on the spacebar boundary (`y = 3.0`).
+    static let spaceSlipBasePrior: Double = 0.15
+    /// Fallback cost when no touch coordinate is available for a bottom-row space-slip candidate.
+    static let fallbackSpaceSlipCost: Double = 0.85
+
     private static let vowelFlags: [Bool] = (0..<letterCount).map { index in
         let byte = asciiLowerA + UInt8(index)
         return byte == UInt8(ascii: "a")
@@ -184,6 +194,27 @@ enum SpatialKeyModel {
     @inline(__always)
     static func softCap(_ value: Double, cap: Double) -> Double {
         value > 0 ? (value * cap) / (value + cap) : 0
+    }
+
+    /// Spatial cost of interpreting a tap on bottom-row letter `letterByte` as an intended spacebar press.
+    /// Taps near the bottom edge of `c`/`v`/`b`/`n`/`m` (close to `y = 3.0` over the spacebar) receive a low cost,
+    /// dead-center taps align with `fallbackSpaceSlipCost` (`0.85`), and high taps near row 1 are penalized.
+    static func spaceSlipCost(
+        forLetterByte letterByte: UInt8,
+        touch: TouchPoint?,
+        offsets: SpatialKeyOffsets = .zero
+    ) -> Double {
+        guard let touch, let letterIndex = letterIndex(for: letterByte) else {
+            return fallbackSpaceSlipCost
+        }
+        let letterNLL = gaussianNLL(touch: touch, letterIndex: letterIndex, offsets: offsets)
+        let (invX, invY) = inverseTwoSigmaSquared(forAspectRatio: touch.keyAspectRatio)
+        let clampedSpaceX = min(max(touch.x, spaceMinX), spaceMaxX)
+        let dxSpace = touch.x - clampedSpaceX
+        let dySpace = touch.y - spaceCenterY
+        let spaceNLL = dxSpace * dxSpace * invX + dySpace * dySpace * invY
+        let delta = max(0, spaceNLL - letterNLL)
+        return spaceSlipBasePrior + softCap(delta * beamGaussianScale, cap: wrongLetterMax)
     }
 
     /// Precomputed per-position spatial cost tables for a word of length `L`, enabling O(1) array-indexed

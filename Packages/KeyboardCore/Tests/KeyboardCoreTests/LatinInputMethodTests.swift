@@ -965,3 +965,98 @@ private func touchShifted(
     #expect((session.state.characterWeights["s"] ?? 0) > 0.07)
     #expect((session.state.characterWeights["n"] ?? 0) > 0.15)
 }
+
+@Test func trybagainMapsToTryAgainEndToEndWithSpaceWeightAndUndo() {
+    let session = KeyboardSession(registry: InputModeRegistry(languages: [English()]))
+    session.traits.autocapitalization = .none
+    session.setAutocomplete(Autocomplete.english, forLanguage: English().id)
+    session.contextDidChange("")
+
+    var text = ""
+    var time = 0.0
+    func press(_ key: KeyAction, touch: TouchPoint? = nil) {
+        time += 1
+        text = session.press(key, contextBefore: text, at: time, touchPoint: touch).applied(to: text)
+    }
+
+    // Typing "try" exposes strong spaceWeight on letters page, zero on numbers page.
+    for ch in "try" {
+        press(.character(String(ch)), touch: touchAtCenter(of: ch, aspectRatio: 1.35))
+    }
+    #expect(session.state.spaceWeight > 0.45)
+    press(.page(.numbers))
+    #expect(session.state.spaceWeight == 0)
+    press(.page(.letters))
+    #expect(session.state.spaceWeight > 0.45)
+
+    // Slipping onto the lower half of 'b' instead of space, then typing "again" -> "try again ".
+    let bCenter = Autocomplete.keyCenter(for: "b")!
+    press(.character("b"), touch: TouchPoint(x: bCenter.x, y: 2.85, keyAspectRatio: 1.35))
+    for ch in "again" {
+        press(.character(String(ch)), touch: touchAtCenter(of: ch, aspectRatio: 1.35))
+    }
+    #expect(session.state.wordSuggestions?.autocorrection?.replacement == "try again")
+    press(.space)
+    #expect(text == "try again ")
+
+    // Immediate backspace reverts to "trybagain".
+    press(.backspace)
+    #expect(text == "trybagain")
+}
+
+@Test func commonSpaceBarFlowsWorkEndToEnd() {
+    let session = KeyboardSession(registry: InputModeRegistry(languages: [English()]))
+    session.traits.autocapitalization = .sentences
+    session.setAutocomplete(Autocomplete.english, forLanguage: English().id)
+    session.contextDidChange("")
+
+    var text = ""
+    var time = 0.0
+    func press(_ key: KeyAction, touch: TouchPoint? = nil, dt: Double = 1.0) {
+        time += dt
+        text = session.press(key, contextBefore: text, at: time, touchPoint: touch).applied(to: text)
+    }
+    func typeWord(_ word: String, slipIndex: Int? = nil) {
+        for (idx, ch) in word.enumerated() {
+            let touch: TouchPoint?
+            if idx == slipIndex, let center = Autocomplete.keyCenter(for: ch) {
+                touch = TouchPoint(x: center.x, y: 2.85, keyAspectRatio: 1.35)
+            } else {
+                touch = touchAtCenter(of: ch, aspectRatio: 1.35)
+            }
+            press(.character(String(ch)), touch: touch)
+        }
+    }
+
+    // Sentence-start space-slip with capitalization + double-space period.
+    typeWord("trybagain", slipIndex: 3)
+    press(.space)
+    #expect(text == "Try again ")
+    #expect(session.state.spaceWeight == 0)
+    press(.space, dt: 0.1)
+    #expect(text == "Try again. ")
+
+    // Contraction + single-letter + common phrase space slips in sequence.
+    typeWord("ibthink", slipIndex: 1)
+    press(.space)
+    #expect(text == "Try again. I think ")
+
+    typeWord("dontbknow", slipIndex: 4)
+    press(.space)
+    #expect(text == "Try again. I think don't know ")
+
+    typeWord("nobproblem", slipIndex: 2)
+    press(.space)
+    #expect(text == "Try again. I think don't know no problem ")
+
+    // Immediate backspace undoes the last split cleanly and re-committing keeps typed text.
+    press(.backspace)
+    #expect(text == "Try again. I think don't know nobproblem")
+    press(.space)
+    #expect(text == "Try again. I think don't know nobproblem ")
+
+    // Disabling autocorrection (e.g. URL/password fields) disables spaceWeight.
+    session.traits.allowsAutocorrection = false
+    typeWord("try")
+    #expect(session.state.spaceWeight == 0)
+}

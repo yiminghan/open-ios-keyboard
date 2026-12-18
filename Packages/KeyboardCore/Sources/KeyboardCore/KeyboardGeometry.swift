@@ -289,14 +289,19 @@ public enum KeyboardGeometry {
         }
     }
 
-    /// Weights in 0...1 bias character hits near edges. Key centers and modifier hits stay fixed.
+    /// Weights in 0...1 bias character hits near edges (and gently expand Space into dead-end bottom-row edges
+    /// when finishing a word). Key centers and modifier hits stay fixed.
     public static func keyIndex(
         at point: CGPoint,
         in frames: [KeyFrame],
-        characterWeights: [Character: Double] = [:]
+        characterWeights: [Character: Double] = [:],
+        spaceWeight: Double = 0
     ) -> Int? {
         guard let baseIndex = frames.firstIndex(where: { $0.touchFrame.contains(point) }) else { return nil }
-        guard !characterWeights.isEmpty, frames[baseIndex].key.isCharacter else { return baseIndex }
+        let clampedSpaceWeight = spaceWeight.isNaN ? 0 : min(max(spaceWeight, 0), 1)
+        guard (!characterWeights.isEmpty || clampedSpaceWeight > 0), frames[baseIndex].key.isCharacter else {
+            return baseIndex
+        }
 
         // Outer touch frames include row margins. Use the narrowest character frame as one key unit.
         let keyUnitWidth = frames.lazy.filter(\.key.isCharacter).map(\.touchFrame.width).min() ?? 0
@@ -306,18 +311,28 @@ public enum KeyboardGeometry {
         let logNormalizer = log1p(1 / weightSmoothing)
         var best = (index: baseIndex, score: CGFloat.infinity)
         for (index, frame) in frames.enumerated() {
-            guard case .character(let text) = frame.key.action else { continue }
+            let clampedWeight: Double
+            let maxExpansion: CGFloat
+            switch frame.key.action {
+            case .character(let text):
+                let predictedWeight = text.count == 1 ? characterWeights[Character(text)] ?? 0 : 0
+                clampedWeight = predictedWeight.isNaN ? 0 : min(max(predictedWeight, 0), 1)
+                maxExpansion = maxExpansionInKeyUnits
+            case .space where clampedSpaceWeight > 0:
+                clampedWeight = clampedSpaceWeight
+                maxExpansion = maxSpaceExpansionInKeyUnits
+            default:
+                continue
+            }
             let touchFrame = frame.touchFrame
             let distanceInKeyUnits = hypot(
                 max(touchFrame.minX - point.x, 0, point.x - touchFrame.maxX) / keyUnitWidth,
                 max(touchFrame.minY - point.y, 0, point.y - touchFrame.maxY) / keyUnitHeight
             )
-            let predictedWeight = text.count == 1 ? characterWeights[Character(text)] ?? 0 : 0
-            let clampedWeight = predictedWeight.isNaN ? 0 : min(max(predictedWeight, 0), 1)
             // Log-odds expansion gives multi-way likely continuations (e.g. 't', 's', 'n' after "i")
             // strong invisible reach into unlikely neighbors ('y', 'w', 'h') while keeping visual centers fixed.
             let expansion = clampedWeight > 0
-                ? maxExpansionInKeyUnits * CGFloat(log1p(clampedWeight / weightSmoothing) / logNormalizer)
+                ? maxExpansion * CGFloat(log1p(clampedWeight / weightSmoothing) / logNormalizer)
                 : 0
             let score = distanceInKeyUnits - expansion
             if score < best.score || (score == best.score && index == baseIndex) {
@@ -329,6 +344,7 @@ public enum KeyboardGeometry {
 
     // Keep expansion well below half a key (0.5u) to protect every key's visual center.
     private static let maxExpansionInKeyUnits: CGFloat = 0.34
+    private static let maxSpaceExpansionInKeyUnits: CGFloat = 0.22
     private static let weightSmoothing: Double = 0.015
 }
 

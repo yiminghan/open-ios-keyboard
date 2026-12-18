@@ -188,6 +188,30 @@ private let wordSplitCorrections: [(String, String)] = [
     ("inthe", "in the"), ("ofthe", "of the"), ("tothe", "to the"), ("thankyou", "thank you"),
     ("itbis", "it is"), ("andbthe", "and the"), ("innthe", "in the"),
     ("itvis", "it is"), ("itcis", "it is"), ("inmthe", "in the"),
+    ("trybagain", "try again"), ("tryvagain", "try again"), ("trynagain", "try again"),
+    ("thankbyou", "thank you"), ("thanknyou", "thank you"),
+    ("goodbmorning", "good morning"), ("goodbnight", "good night"), ("goodvnight", "good night"),
+    ("seebyou", "see you"), ("seevyou", "see you"), ("lovebyou", "love you"), ("missbyou", "miss you"),
+    ("nobproblem", "no problem"), ("ofbcourse", "of course"), ("forbsure", "for sure"), ("notbsure", "not sure"),
+    ("mybbad", "my bad"), ("allbgood", "all good"), ("soundsbgood", "sounds good"), ("prettybgood", "pretty good"),
+    ("rightbnow", "right now"), ("justbnow", "just now"), ("makebsure", "make sure"), ("takebcare", "take care"),
+    ("letbme", "let me"), ("tellbme", "tell me"), ("callbme", "call me"),
+    ("textbme", "text me"), ("sendbme", "send me"), ("givebme", "give me"),
+    ("arebyou", "are you"), ("canbyou", "can you"), ("willbyou", "will you"),
+    ("howbare", "how are"), ("whatbare", "what are"),
+    ("onbthe", "on the"), ("atbthe", "at the"), ("forbthe", "for the"), ("withbthe", "with the"),
+    ("atbhome", "at home"), ("atbwork", "at work"), ("gobhome", "go home"), ("gobback", "go back"),
+    ("getbback", "get back"), ("holdbon", "hold on"), ("checkbout", "check out"),
+    ("needbhelp", "need help"), ("pleasebhelp", "please help"),
+    ("nextbweek", "next week"), ("lastbnight", "last night"), ("talkbsoon", "talk soon"),
+    ("sorrybabout", "sorry about"), ("neverbmind", "never mind"),
+    ("ibthink", "I think"), ("ibwant", "I want"), ("ibknow", "I know"),
+    ("ibneed", "I need"), ("ibcan", "I can"), ("ibam", "I am"),
+    ("ablot", "a lot"), ("ablittle", "a little"), ("abgood", "a good"),
+    ("inba", "in a"), ("haveba", "have a"), ("canbi", "can I"),
+    ("dontbknow", "don't know"), ("cantbwait", "can't wait"),
+    ("imbgood", "I'm good"), ("imbsorry", "I'm sorry"),
+    ("didntbsee", "didn't see"), ("thatsbgood", "that's good"),
 ]
 
 private let missingLetters: [(String, String)] = [
@@ -316,8 +340,16 @@ func splitsMissedSpacesAndBottomRowSpaceSlips(typed: String, expected: String) {
     #expect(Autocomplete.english.autocorrection(for: "Itwas") == "It was")
     #expect(Autocomplete.english.autocorrection(for: "ITWAS") == "IT WAS")
     #expect(Autocomplete.english.autocorrection(for: "I saw Itwas") == nil)
+    #expect(Autocomplete.english.autocorrection(for: "Canbi") == "Can I")
+    #expect(Autocomplete.english.autocorrection(for: "Dontbknow") == "Don't know")
+    #expect(Autocomplete.english.autocorrection(for: "Ibthink") == "I think")
+    #expect(Autocomplete.english.autocorrection(for: "comebback") == "comeback")
+    #expect(Autocomplete.english.autocorrection(for: "goodnnight") == "goodnight")
 
-    for compound in ["frontend", "venmo", "hedgehogs", "jayden", "prolly", "worktree", "subagent", "tomor"] {
+    for compound in [
+        "frontend", "venmo", "hedgehogs", "jayden", "prolly", "worktree", "subagent", "tomor",
+        "airbnb", "codebase", "keycap", "icloud", "imessage", "facetime", "backspace", "spacebar",
+    ] {
         #expect(Autocomplete.english.autocorrection(for: compound) == nil)
         #expect(Autocomplete.english.autocorrection(for: compound, isWordComplete: true) == nil)
     }
@@ -823,4 +855,52 @@ private func shiftedTouch(
     #expect(try #require(blended["n"]) > 0.15)
     #expect(try #require(blended["s"]) > 0.07)
     #expect(blended["y"] == nil)
+}
+
+@Test func spatialSpaceSlipChecksProximityToSpacebar() {
+    let bCenter = Autocomplete.keyCenter(for: "b")!
+    let bottomOfB = TouchPoint(x: bCenter.x, y: 2.90, keyAspectRatio: 1.35)
+    let centerOfB = TouchPoint(x: bCenter.x, y: 2.50, keyAspectRatio: 1.35)
+    let topOfB = TouchPoint(x: bCenter.x, y: 2.05, keyAspectRatio: 1.35)
+
+    // Lower taps on 'b' (near row 3 spacebar) incur much lower space-slip cost than center or top taps.
+    let bottomCost = SpatialKeyModel.spaceSlipCost(forLetterByte: UInt8(ascii: "b"), touch: bottomOfB)
+    let centerCost = SpatialKeyModel.spaceSlipCost(forLetterByte: UInt8(ascii: "b"), touch: centerOfB)
+    let topCost = SpatialKeyModel.spaceSlipCost(forLetterByte: UInt8(ascii: "b"), touch: topOfB)
+    #expect(bottomCost < centerCost * 0.5)
+    #expect(centerCost < topCost)
+
+    // "trybagain" maps to "try again" when 'b' is tapped near spacebar or dead-center,
+    // and resists space-slip splitting when 'b' was tapped at the top edge near 'g'/'h'.
+    var nearSpaceTouches = centerTouches(for: "trybagain", aspectRatio: 1.35)
+    nearSpaceTouches[3] = bottomOfB
+    #expect(Autocomplete.english.autocorrection(for: "trybagain", touchPoints: nearSpaceTouches) == "try again")
+    #expect(Autocomplete.english.autocorrection(for: "Trybagain", touchPoints: nearSpaceTouches) == "Try again")
+    #expect(Autocomplete.english.autocorrection(for: "TRYBAGAIN", touchPoints: nearSpaceTouches) == "TRY AGAIN")
+    #expect(Autocomplete.english.autocorrection(for: "I saw Trybagain", touchPoints: nearSpaceTouches) == nil)
+
+    let deadCenterTouches = centerTouches(for: "trybagain", aspectRatio: 1.35)
+    #expect(Autocomplete.english.autocorrection(for: "trybagain", touchPoints: deadCenterTouches) == "try again")
+
+    var topEdgeTouches = centerTouches(for: "trybagain", aspectRatio: 1.35)
+    topEdgeTouches[3] = topOfB
+    #expect(Autocomplete.english.autocorrection(for: "trybagain", touchPoints: topEdgeTouches) == nil)
+}
+
+@Test func spaceWeightReflectsCompleteWordLikelihood() {
+    #expect(Autocomplete.english.spaceWeight(for: "") == 0)
+    #expect(Autocomplete.english.spaceWeight(for: "try ") == 0)
+    #expect(Autocomplete.english.spaceWeight(for: "hel") == 0)
+    #expect(Autocomplete.english.spaceWeight(for: "tomor") == 0)
+    #expect(Autocomplete.english.spaceWeight(for: "blorp") == 0)
+    #expect(Autocomplete.english.spaceWeight(for: "user_try") == 0)
+
+    #expect(Autocomplete.english.spaceWeight(for: "try") > 0.45)
+    #expect(Autocomplete.english.spaceWeight(for: "hello") == 1.0)
+    #expect(Autocomplete.english.spaceWeight(for: "dont") == 1.0)
+    #expect(Autocomplete.english.spaceWeight(for: "ca") < 0.02)
+
+    var custom = Autocomplete.english
+    custom.addUserWord("blorp")
+    #expect(custom.spaceWeight(for: "blorp") == 1.0)
 }

@@ -53,6 +53,7 @@ final class KeyboardView: UIView {
     var touchesRightBezel = true
 
     var hitTestCharacterWeights: [Character: Double] = [:]
+    var hitTestSpaceWeight: Double = 0
 
     var onKeyPress: ((KeyAction, TouchPoint?) -> Void)?
 
@@ -977,7 +978,12 @@ final class KeyboardView: UIView {
         guard contentView.bounds.width > 0, contentView.bounds.height > 0 else { return nil }
         let localX = min(max(point.x - contentView.frame.minX, 0), contentView.bounds.width - 0.001)
         let localY = point.y - contentView.frame.minY
-        return KeyboardGeometry.keyIndex(at: CGPoint(x: localX, y: localY), in: keyFrames, characterWeights: hitTestCharacterWeights)
+        return KeyboardGeometry.keyIndex(
+            at: CGPoint(x: localX, y: localY),
+            in: keyFrames,
+            characterWeights: hitTestCharacterWeights,
+            spaceWeight: hitTestSpaceWeight
+        )
     }
 
     private func touchPoint(at point: CGPoint) -> TouchPoint? {
