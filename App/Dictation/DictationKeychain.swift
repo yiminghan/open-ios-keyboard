@@ -11,6 +11,8 @@ enum DictationKeychain {
             case .openAIAPIKey: "OpenKeyboardLocalOpenAIKey"
             }
         }
+
+        fileprivate var rememberedAccount: String { "\(rawValue).bundled" }
     }
 
     private static let service = "org.openkeyboard.OpenKeyboard.dictation"
@@ -25,10 +27,22 @@ enum DictationKeychain {
     }
 
     static func loadKeychainOnly(_ account: Account) -> String {
+        read(account.rawValue)
+    }
+
+    /// Keeps the key a local build came with, so a later build made without the `.env` file still has it.
+    static func rememberBundledKeys() {
+        let account = Account.openAIAPIKey
+        let bundled = bundledKey(for: account)
+        guard !bundled.isEmpty, bundled != read(account.rememberedAccount) else { return }
+        write(bundled, to: account.rememberedAccount)
+    }
+
+    private static func read(_ account: String) -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account.rawValue,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -47,6 +61,11 @@ enum DictationKeychain {
     }
 
     private static func localEnvFallback(for account: Account) -> String {
+        let bundled = bundledKey(for: account)
+        return bundled.isEmpty ? read(account.rememberedAccount) : bundled
+    }
+
+    private static func bundledKey(for account: Account) -> String {
         guard let raw = Bundle.main.object(forInfoDictionaryKey: account.infoPlistKey) as? String else {
             return ""
         }
@@ -58,11 +77,15 @@ enum DictationKeychain {
     }
 
     static func save(_ value: String, for account: Account) {
+        write(value, to: account.rawValue)
+    }
+
+    private static func write(_ value: String, to account: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account.rawValue,
+            kSecAttrAccount as String: account,
         ]
         SecItemDelete(baseQuery as CFDictionary)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }

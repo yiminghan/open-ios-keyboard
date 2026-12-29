@@ -10,6 +10,7 @@
 		0B0000000000000000000001 /* Keyboard.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0F0000000000000000000002 /* Keyboard.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		0B0000000000000000000002 /* KeyboardCore in Frameworks */ = {isa = PBXBuildFile; productRef = 0D0000000000000000000002 /* KeyboardCore */; };
 		0B0000000000000000000003 /* KeyboardCore in Frameworks */ = {isa = PBXBuildFile; productRef = 0D0000000000000000000003 /* KeyboardCore */; };
+		0B0000000000000000000004 /* TimerActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0F0000000000000000000006 /* TimerActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -19,6 +20,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 0E0000000000000000000002;
 			remoteInfo = Keyboard;
+		};
+		0C0000000000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0A0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0E0000000000000000000003;
+			remoteInfo = TimerActivity;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -30,6 +38,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				0B0000000000000000000001 /* Keyboard.appex in Embed Foundation Extensions */,
+				0B0000000000000000000004 /* TimerActivity.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -42,6 +51,7 @@
 		0F0000000000000000000003 /* KeyboardCore */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = KeyboardCore; sourceTree = "<group>"; };
 		0F0000000000000000000004 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		0F0000000000000000000005 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Secrets.xcconfig; sourceTree = "<group>"; };
+		0F0000000000000000000006 /* TimerActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TimerActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -58,6 +68,13 @@
 				Info.plist,
 			);
 			target = 0E0000000000000000000001 /* OpenKeyboard */;
+		};
+		0A0000000000000000000033 /* Exceptions for "TimerActivity" folder in "TimerActivity" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 0E0000000000000000000003 /* TimerActivity */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -76,6 +93,19 @@
 				0A0000000000000000000031 /* Exceptions for "Keyboard" folder in "Keyboard" target */,
 			);
 			path = Keyboard;
+			sourceTree = "<group>";
+		};
+		0A0000000000000000000043 /* TimerActivity */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				0A0000000000000000000033 /* Exceptions for "TimerActivity" folder in "TimerActivity" target */,
+			);
+			path = TimerActivity;
+			sourceTree = "<group>";
+		};
+		0A0000000000000000000044 /* TimerShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TimerShared;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -97,6 +127,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0A0000000000000000000072 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -107,6 +144,8 @@
 				0F0000000000000000000005 /* Secrets.xcconfig */,
 				0A0000000000000000000041 /* App */,
 				0A0000000000000000000042 /* Keyboard */,
+				0A0000000000000000000043 /* TimerActivity */,
+				0A0000000000000000000044 /* TimerShared */,
 				0A0000000000000000000004 /* Packages */,
 				0A0000000000000000000003 /* Products */,
 			);
@@ -117,6 +156,7 @@
 			children = (
 				0F0000000000000000000001 /* OpenKeyboard.app */,
 				0F0000000000000000000002 /* Keyboard.appex */,
+				0F0000000000000000000006 /* TimerActivity.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -145,9 +185,11 @@
 			);
 			dependencies = (
 				0C0000000000000000000002 /* PBXTargetDependency */,
+				0C0000000000000000000004 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				0A0000000000000000000041 /* App */,
+				0A0000000000000000000044 /* TimerShared */,
 			);
 			name = OpenKeyboard;
 			packageProductDependencies = (
@@ -180,6 +222,27 @@
 			productReference = 0F0000000000000000000002 /* Keyboard.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		0E0000000000000000000003 /* TimerActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0A0000000000000000000053 /* Build configuration list for PBXNativeTarget "TimerActivity" */;
+			buildPhases = (
+				0A0000000000000000000071 /* Sources */,
+				0A0000000000000000000072 /* Frameworks */,
+				0A0000000000000000000073 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				0A0000000000000000000043 /* TimerActivity */,
+				0A0000000000000000000044 /* TimerShared */,
+			);
+			name = TimerActivity;
+			productName = TimerActivity;
+			productReference = 0F0000000000000000000006 /* TimerActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -194,6 +257,9 @@
 						CreatedOnToolsVersion = 27.2;
 					};
 					0E0000000000000000000002 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					0E0000000000000000000003 = {
 						CreatedOnToolsVersion = 27.2;
 					};
 				};
@@ -217,6 +283,7 @@
 			targets = (
 				0E0000000000000000000001 /* OpenKeyboard */,
 				0E0000000000000000000002 /* Keyboard */,
+				0E0000000000000000000003 /* TimerActivity */,
 			);
 		};
 /* End PBXProject section */
@@ -230,6 +297,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		0A0000000000000000000023 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0A0000000000000000000073 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -253,6 +327,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0A0000000000000000000071 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -260,6 +341,11 @@
 			isa = PBXTargetDependency;
 			target = 0E0000000000000000000002 /* Keyboard */;
 			targetProxy = 0C0000000000000000000001 /* PBXContainerItemProxy */;
+		};
+		0C0000000000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0E0000000000000000000003 /* TimerActivity */;
+			targetProxy = 0C0000000000000000000003 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -445,6 +531,42 @@
 			};
 			name = Release;
 		};
+		0A0000000000000000000066 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TimerActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = OpenKeyboard;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.openkeyboard.OpenKeyboard.TimerActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		0A0000000000000000000067 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = TimerActivity/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = OpenKeyboard;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = org.openkeyboard.OpenKeyboard.TimerActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -471,6 +593,15 @@
 			buildConfigurations = (
 				0A0000000000000000000064 /* Debug */,
 				0A0000000000000000000065 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0A0000000000000000000053 /* Build configuration list for PBXNativeTarget "TimerActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0A0000000000000000000066 /* Debug */,
+				0A0000000000000000000067 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -129,6 +129,21 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var micBarButton = DictationMicButton { [weak self] in
         self?.handleMicButtonTap()
     }
+    private lazy var quickActionButton = QuickActionBarButton { [weak self] in
+        self?.openQuickActions()
+    }
+    private lazy var quickActions = QuickActionController(
+        sharedDefaults: sharedDefaults,
+        host: QuickActionController.Host(
+            hasFullAccess: { [weak self] in self?.hasFullAccess ?? false },
+            makeComposerSession: { [unowned self] in makeComposerSession() },
+            openApp: { [weak self] in self?.openContainingApp($0) },
+            languageID: { [weak self] in self?.session.activeMode.language.id ?? Self.englishID },
+            playClick: { [weak self] in self?.keySoundPlayer.play(.down, keyClass: .regular) },
+            render: { [weak self] in self?.render() },
+            showNotice: { [weak self] in self?.showDictationNotice($0, isError: true) }
+        )
+    )
     private lazy var emojiKeyboardView: EmojiKeyboardView = {
         let view = EmojiKeyboardView(catalog: emojiCatalog ?? .shared)
         view.isHidden = true
@@ -175,6 +190,9 @@ final class KeyboardViewController: UIInputViewController {
     private var compactPasteCenterYConstraint: NSLayoutConstraint?
     private var compactPasteRightConstraint: NSLayoutConstraint?
     private var micButtonRightConstraint: NSLayoutConstraint?
+    private var quickActionButtonLeftConstraint: NSLayoutConstraint?
+    private var barContentTopConstraint: NSLayoutConstraint?
+    private var composerHeightConstraint: NSLayoutConstraint?
     private var gutterLeftConstraint: NSLayoutConstraint?
     private var gutterRightConstraint: NSLayoutConstraint?
 
@@ -201,7 +219,13 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView.onSelectAlternative = { [weak self] alternative in
             guard let self else { return }
             keySoundPlayer.play(.down)
-            if case .search = emojiPresentation, let searchSession {
+            if let composer = quickActions.composerSession {
+                quickActions.applyComposerEdits(composer.selectAlternative(
+                    alternative,
+                    contextBefore: quickActions.composerContext,
+                    at: now
+                ))
+            } else if case .search = emojiPresentation, let searchSession {
                 applySearchEdits(searchSession.selectAlternative(alternative, contextBefore: searchQuery, at: now))
             } else {
                 apply(session.selectAlternative(alternative, contextBefore: contextBefore, at: now))
@@ -230,6 +254,14 @@ final class KeyboardViewController: UIInputViewController {
         candidateBar.onSelect = { [weak self] candidate in
             guard let self else { return }
             keySoundPlayer.play(.down)
+            if let composer = quickActions.composerSession {
+                let context = quickActions.composerContext
+                let isPunctuation = composer.state.candidates.isEmpty && composer.state.composition == nil
+                quickActions.applyComposerEdits(
+                    isPunctuation ? [.insert(candidate.text)] : composer.select(candidate, contextBefore: context, at: now)
+                )
+                return
+            }
             if session.state.candidates.isEmpty && session.state.composition == nil {
                 textDocumentProxy.insertText(candidate.text)
                 apply(session.contextDidChange(contextBefore))
@@ -241,10 +273,22 @@ final class KeyboardViewController: UIInputViewController {
         suggestionBar.onSelect = { [weak self] suggestion in
             guard let self else { return }
             keySoundPlayer.play(.down)
+            if let composer = quickActions.composerSession {
+                quickActions.applyComposerEdits(composer.selectSuggestion(
+                    suggestion,
+                    contextBefore: quickActions.composerContext,
+                    at: now
+                ))
+                return
+            }
             apply(session.selectSuggestion(suggestion, contextBefore: contextBefore, at: now))
         }
         suggestionBar.onKeepTypedWord = { [weak self] in
             guard let self else { return }
+            if let composer = quickActions.composerSession {
+                quickActions.applyComposerEdits(composer.keepTypedWord(contextBefore: quickActions.composerContext, at: now))
+                return
+            }
             apply(session.keepTypedWord(contextBefore: contextBefore, at: now))
         }
         suggestionBar.onPromptTap = { [weak self] in
@@ -278,7 +322,13 @@ final class KeyboardViewController: UIInputViewController {
         dictationBarView.onDismissBanner = { [weak self] in
             self?.dismissDictationBanner()
         }
+        dictationBarView.onUndoAction = { [weak self] in
+            self?.quickActions.undoResult()
+        }
         dictationBarView.isHidden = true
+        quickActions.reloadSettings(dictation: dictationSettings)
+        quickActions.panel.isHidden = true
+        quickActions.composerBar.isHidden = true
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(hostWillResignActive),
@@ -322,6 +372,8 @@ final class KeyboardViewController: UIInputViewController {
         emojiSearchBar.translatesAutoresizingMaskIntoConstraints = false
         dictationBarView.translatesAutoresizingMaskIntoConstraints = false
         micBarButton.translatesAutoresizingMaskIntoConstraints = false
+        quickActionButton.translatesAutoresizingMaskIntoConstraints = false
+        quickActions.composerBar.translatesAutoresizingMaskIntoConstraints = false
         keyboardView.translatesAutoresizingMaskIntoConstraints = false
         leftDockButton.translatesAutoresizingMaskIntoConstraints = false
         rightDockButton.translatesAutoresizingMaskIntoConstraints = false
@@ -341,6 +393,8 @@ final class KeyboardViewController: UIInputViewController {
         topBarContainer.addSubview(leftDockButton)
         topBarContainer.addSubview(rightDockButton)
         topBarContainer.addSubview(micBarButton)
+        topBarContainer.addSubview(quickActionButton)
+        topBarContainer.addSubview(quickActions.composerBar)
         topBarContainer.addSubview(dictationBarView)
         dockContainer.addSubview(keyboardView)
 
@@ -371,6 +425,12 @@ final class KeyboardViewController: UIInputViewController {
             constant: -Self.pasteEdgeInset
         )
         let micButtonRightConstraint = micBarButton.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor, constant: -6)
+        let quickActionButtonLeftConstraint = quickActionButton.leftAnchor.constraint(
+            equalTo: topBarContainer.leftAnchor,
+            constant: 6
+        )
+        let barContentTopConstraint = suggestionBar.topAnchor.constraint(equalTo: topBarContainer.topAnchor)
+        let composerHeightConstraint = quickActions.composerBar.heightAnchor.constraint(equalToConstant: 0)
         let gutterLeftConstraint = gutterView.leftAnchor.constraint(equalTo: view.leftAnchor)
         let gutterRightConstraint = gutterView.rightAnchor.constraint(equalTo: view.rightAnchor)
         // Below .required to avoid conflicts while iOS sizes the keyboard.
@@ -386,6 +446,9 @@ final class KeyboardViewController: UIInputViewController {
         compactPasteMaxHeightConstraint.priority = .required - 1
         compactPasteRightConstraint.priority = .required - 1
         micButtonRightConstraint.priority = .required - 1
+        quickActionButtonLeftConstraint.priority = .required - 1
+        barContentTopConstraint.priority = .required - 1
+        composerHeightConstraint.priority = .required - 1
         gutterLeftConstraint.priority = .required - 1
         gutterRightConstraint.priority = .required - 1
         self.barHeightConstraint = barHeightConstraint
@@ -398,6 +461,9 @@ final class KeyboardViewController: UIInputViewController {
         self.compactPasteCenterYConstraint = compactPasteCenterYConstraint
         self.compactPasteRightConstraint = compactPasteRightConstraint
         self.micButtonRightConstraint = micButtonRightConstraint
+        self.quickActionButtonLeftConstraint = quickActionButtonLeftConstraint
+        self.barContentTopConstraint = barContentTopConstraint
+        self.composerHeightConstraint = composerHeightConstraint
         self.gutterLeftConstraint = gutterLeftConstraint
         self.gutterRightConstraint = gutterRightConstraint
         NSLayoutConstraint.activate([
@@ -410,7 +476,7 @@ final class KeyboardViewController: UIInputViewController {
             topBarContainer.topAnchor.constraint(equalTo: dockContainer.topAnchor),
             barContentLeftConstraint,
             barContentRightConstraint,
-            suggestionBar.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            barContentTopConstraint,
             suggestionBar.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
             candidateBar.leftAnchor.constraint(equalTo: suggestionBar.leftAnchor),
             candidateBar.rightAnchor.constraint(equalTo: suggestionBar.rightAnchor),
@@ -438,6 +504,14 @@ final class KeyboardViewController: UIInputViewController {
             micBarButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
             micBarButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
             micBarButton.widthAnchor.constraint(equalToConstant: Self.micButtonWidth),
+            quickActionButtonLeftConstraint,
+            quickActionButton.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            quickActionButton.bottomAnchor.constraint(equalTo: topBarContainer.bottomAnchor),
+            quickActionButton.widthAnchor.constraint(equalToConstant: Self.micButtonWidth),
+            quickActions.composerBar.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor),
+            quickActions.composerBar.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor),
+            quickActions.composerBar.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
+            composerHeightConstraint,
             dictationBarView.leftAnchor.constraint(equalTo: topBarContainer.leftAnchor),
             dictationBarView.rightAnchor.constraint(equalTo: topBarContainer.rightAnchor),
             dictationBarView.topAnchor.constraint(equalTo: topBarContainer.topAnchor),
@@ -486,6 +560,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         syncWithHost()
         syncDictationState()
+        quickActions.keyboardWillAppear()
         keySoundPlayer.activate()
     }
 
@@ -498,6 +573,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         keySoundPlayer.deactivate()
         keyboardView.cancelTrackedTouches()
+        quickActions.keyboardWillDisappear()
         if emojiPresentation != .hidden {
             emojiKeyboardView.stopRepeatingActions()
             emojiPresentation = .hidden
@@ -536,6 +612,7 @@ final class KeyboardViewController: UIInputViewController {
         if emojiKeyboardView.superview != nil {
             emojiKeyboardView.overrideUserInterfaceStyle = uiStyle
         }
+        quickActions.panel.overrideUserInterfaceStyle = uiStyle
         guard !useSystemShell else { return }
         mechanicalChassisView.frame = dockContainer.bounds
         mechanicalChassisView.layer.cornerRadius = isDocked || topBarContainer.bounds.height == 0 ? 13 : 26
@@ -653,12 +730,14 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func autoSwitchForOneTimeCodeIfNeeded() {
-        guard view.window != nil, emojiPresentation == .hidden else { return }
+        guard view.window != nil, emojiPresentation == .hidden, !quickActions.flow.isActive else { return }
+        // Missing for a moment while a text field goes away, which crashes `textDocumentProxy.documentIdentifier`.
+        guard let documentIdentifier = (textDocumentProxy as AnyObject).documentIdentifierIfAny ?? nil else { return }
         let isOneTimeCode = textDocumentProxy.textContentType == .oneTimeCode
         guard oneTimeCodeAutoSwitch.shouldAutoSwitch(
             isEnabled: settings.autoSwitchForOneTimeCode,
             isOneTimeCodeField: isOneTimeCode,
-            documentIdentifier: textDocumentProxy.documentIdentifier
+            documentIdentifier: documentIdentifier as UUID
         ) else {
             return
         }
@@ -700,6 +779,11 @@ final class KeyboardViewController: UIInputViewController {
         if pendingRawRevert != nil || dictationNotice != nil {
             dismissDictationBanner()
         }
+        quickActions.dismissResult()
+        if let composer = quickActions.composerSession {
+            handleComposerKey(key, in: composer, touchPoint: touchPoint)
+            return
+        }
         if case .search = emojiPresentation {
             handleEmojiSearchKey(key, touchPoint: touchPoint)
             return
@@ -717,6 +801,15 @@ final class KeyboardViewController: UIInputViewController {
 
     /// With a single input mode a tap already changes keyboards, so there is nothing to list.
     private var globeMenuItems: [KeyMenuItem] {
+        if let composer = quickActions.composerSession {
+            guard composer.enabledModes.count > 1 else { return [] }
+            return composer.enabledModes.map { mode in
+                KeyMenuItem(title: mode.name, isSelected: mode.id == composer.activeMode.id) { [weak self] in
+                    guard let self, let composer = quickActions.composerSession else { return }
+                    quickActions.applyComposerEdits(composer.activate(mode.id, contextBefore: quickActions.composerContext))
+                }
+            }
+        }
         if case .search = emojiPresentation, let searchSession {
             guard searchSession.enabledModes.count > 1 else { return [] }
             return searchSession.enabledModes.map { mode in
@@ -737,6 +830,112 @@ final class KeyboardViewController: UIInputViewController {
             self?.advanceToNextInputMode()
         }
         return modeItems + [nextKeyboard]
+    }
+
+    // MARK: - Quick Actions
+
+    private var canShowQuickActions: Bool {
+        quickActions.isEnabled && !isSecureField
+    }
+
+    private func openQuickActions() {
+        keyboardView.cancelTrackedTouches()
+        dismissDictationBanner()
+        apply(session.endComposition(contextBefore: contextBefore))
+        quickActions.open()
+    }
+
+    /// Types into the command line with the same keyboards, without teaching them from commands.
+    private func makeComposerSession() -> KeyboardSession {
+        let composer = KeyboardSession(
+            registry: session.registry,
+            preferences: InMemoryInputModePreferences(
+                enabledModeIDs: session.enabledModes.map(\.id),
+                activeModeID: session.activeMode.id
+            ),
+            traits: HostTraits(
+                autocapitalization: settings.autocapitalization(forField: .sentences),
+                returnKeyType: .go,
+                needsGlobeKey: false,
+                allowsAutocorrection: true,
+                showsNextWordPredictions: settings.predictiveText,
+                allowsPersonalizedLearning: false,
+                keyboardAlignment: session.traits.keyboardAlignment
+            )
+        )
+        composer.setAutocomplete(autocomplete, forLanguage: Self.englishID)
+        return composer
+    }
+
+    private func handleComposerKey(_ key: KeyAction, in composer: KeyboardSession, touchPoint: TouchPoint?) {
+        if key == .emoji { return }
+        if key == .globe, composer.enabledModes.count < 2 { return }
+        quickActions.applyComposerEdits(
+            composer.press(key, contextBefore: quickActions.composerContext, at: now, touchPoint: touchPoint)
+        )
+    }
+
+    private func ensureQuickActionPanelMounted() {
+        let panel = quickActions.panel
+        guard panel.superview == nil else { return }
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        dockContainer.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.leftAnchor.constraint(equalTo: dockContainer.leftAnchor),
+            panel.rightAnchor.constraint(equalTo: dockContainer.rightAnchor),
+            panel.topAnchor.constraint(equalTo: dockContainer.topAnchor),
+            panel.bottomAnchor.constraint(equalTo: dockContainer.bottomAnchor),
+        ])
+    }
+
+    private func renderQuickActionPanel(animatedOneHanded: Bool) {
+        ensureQuickActionPanelMounted()
+        topBarContainer.isHidden = true
+        keyboardView.isHidden = true
+        dictationBarView.mode = .hidden
+        quickActions.panel.isHidden = false
+        updateOneHandedLayout(
+            showsCandidateBar: true,
+            overrideBarHeight: max(barHeight, isCompactHeight ? 36 : 47),
+            allowsFullWidthDockButtons: false,
+            animated: animatedOneHanded
+        )
+        updateKeysHeight(for: session.state)
+        updateMechanicalChassisFrame()
+    }
+
+    private func renderQuickActionComposer(_ composer: KeyboardSession, animatedOneHanded: Bool) {
+        let state = composer.state
+        topBarContainer.isHidden = false
+        keyboardView.isHidden = false
+        quickActions.composerBar.isHidden = false
+        dictationBarView.mode = .hidden
+        labeledPasteControl.isHidden = true
+        compactPasteControl.isHidden = true
+
+        keyboardView.layout = state.layout
+        keyboardView.alternatives = state.alternatives
+        keyboardView.hitTestCharacterWeights = state.characterWeights
+        keyboardView.hitTestSpaceWeight = state.spaceWeight
+        updateBars(for: state, languageID: composer.activeMode.language.id, showsIdlePunctuation: true)
+        // Learning a word is for text the user keeps, not for commands.
+        suggestionBar.prompt = nil
+        suggestionBar.isHidden = !candidateBar.isHidden
+
+        let composerHeight = QuickActionComposerView.preferredHeight(compact: isCompactHeight)
+        let suggestionHeight: CGFloat = composer.activeMode.language.id == Self.chineseID
+            ? (isCompactHeight ? 32 : 38)
+            : (isCompactHeight ? 32 : 43)
+        composerHeightConstraint?.constant = composerHeight
+        barContentTopConstraint?.constant = composerHeight
+        updateOneHandedLayout(
+            showsCandidateBar: true,
+            overrideBarHeight: composerHeight + suggestionHeight,
+            allowsFullWidthDockButtons: false,
+            animated: animatedOneHanded
+        )
+        updateKeysHeight(for: state)
+        updateMechanicalChassisFrame()
     }
 
     private func loadEmojiCatalog() {
@@ -1004,19 +1203,23 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private var isSecureField: Bool {
+        textDocumentProxy.isSecureTextEntry == true
+            || textDocumentProxy.textContentType == .password
+            || textDocumentProxy.textContentType == .newPassword
+    }
+
     private var canShowDictationMic: Bool {
-        guard dictationSettings.isEnabled else { return false }
-        if textDocumentProxy.isSecureTextEntry == true { return false }
-        if let contentType = textDocumentProxy.textContentType,
-           contentType == .password || contentType == .newPassword {
-            return false
-        }
-        return true
+        dictationSettings.isEnabled && !isSecureField
     }
 
     private var currentDictationBarMode: DictationBarView.Mode {
         let now = Date().timeIntervalSince1970
-        let isFresh = (now - dictationState.updatedAt) < 120
+        if let result = quickActions.result {
+            return .actionResult(message: result.message, isError: result.isError, canUndo: result.undo != nil)
+        }
+        // A recording made for a Quick Action belongs to its panel.
+        let isFresh = (now - dictationState.updatedAt) < 120 && dictationState.purpose == .dictation
         if isFresh {
             switch dictationState.phase {
             case .listening:
@@ -1055,7 +1258,7 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         dictationState = DictationIPC.loadState(from: sharedDefaults).expiringAbandonedSession()
-        if dictationState.phase == .listening {
+        if dictationState.phase == .listening, dictationState.purpose == .dictation {
             stopDictationFromKeyboard()
             return
         }
@@ -1064,6 +1267,7 @@ final class KeyboardViewController: UIInputViewController {
         if dictationState.isReadyForInPlaceDictation() {
             DictationIPC.sendCommand(.start, keyboardLanguageID: langID, to: sharedDefaults)
             dictationState.phase = .listening
+            dictationState.purpose = .dictation
             dictationState.partialTranscript = ""
             dictationState.updatedAt = Date().timeIntervalSince1970
             render()
@@ -1096,6 +1300,13 @@ final class KeyboardViewController: UIInputViewController {
         dictationSettings = DictationSettings.load(from: sharedDefaults)
         let latest = DictationIPC.loadState(from: sharedDefaults)
         dictationState = latest
+
+        // An action's words are never typed into the host app.
+        guard latest.purpose == .dictation else {
+            quickActions.recordingDidChange(latest)
+            render()
+            return
+        }
 
         let now = Date().timeIntervalSince1970
         if latest.phase == .ready,
@@ -1150,6 +1361,7 @@ final class KeyboardViewController: UIInputViewController {
         dictationBannerDismissTask = nil
         pendingRawRevert = nil
         dictationNotice = nil
+        quickActions.dismissResult()
         render()
     }
 
@@ -1225,6 +1437,7 @@ final class KeyboardViewController: UIInputViewController {
     private func syncWithHost() {
         settings = KeyboardSettings.load(from: sharedDefaults)
         dictationSettings = DictationSettings.load(from: sharedDefaults)
+        quickActions.reloadSettings(dictation: dictationSettings)
         // Without Full Access the app's setting is unreadable, so the sound could never be turned off.
         keySoundPlayer.configure(
             sound: hasFullAccess ? settings.keySound : .off,
@@ -1286,7 +1499,7 @@ final class KeyboardViewController: UIInputViewController {
         if currentDictationBarMode != .hidden {
             return true
         }
-        if canShowDictationMic {
+        if canShowDictationMic || canShowQuickActions {
             return true
         }
         let reservesPendingAutocompleteBar = autocomplete == nil
@@ -1307,6 +1520,7 @@ final class KeyboardViewController: UIInputViewController {
         allowsFullWidthDockButtons: Bool = true,
         pastePresentation: PasteButtonPresentation = .hidden,
         showsMicButton: Bool = false,
+        showsQuickActionButton: Bool = false,
         animated: Bool
     ) {
         let containerWidth = view.bounds.width
@@ -1340,7 +1554,10 @@ final class KeyboardViewController: UIInputViewController {
         let compactWidth = compactIntrinsicWidth > 0 && compactIntrinsicWidth != UIView.noIntrinsicMetric
             ? compactIntrinsicWidth
             : Self.fallbackCompactPasteWidth
-        let desiredBarLeftInset: CGFloat = showsFullWidthDockButtons ? Self.barDockInset : 0
+        let quickActionLeftEdge: CGFloat = showsFullWidthDockButtons ? Self.barDockInset : 6
+        let desiredBarLeftInset: CGFloat = showsQuickActionButton
+            ? quickActionLeftEdge + Self.micButtonWidth + Self.pasteBarGap
+            : (showsFullWidthDockButtons ? Self.barDockInset : 0)
         let desiredBarRightInset: CGFloat = switch pastePresentation {
         case .compact:
             compactRightEdge + compactWidth + Self.pasteBarGap
@@ -1353,6 +1570,9 @@ final class KeyboardViewController: UIInputViewController {
         let buttonsChanged = leftDockButton.isHidden == showsFullWidthDockButtons
             || micBarButton.isHidden == showsMicButton
             || micButtonRightConstraint?.constant != desiredMicRight
+            || quickActionButton.isHidden == showsQuickActionButton
+            || quickActionButtonLeftConstraint?.constant != quickActionLeftEdge
+            || barContentLeftConstraint?.constant != desiredBarLeftInset
         let barHeightChanged = barHeightConstraint?.constant != desiredBarHeight
         let pasteChanged = pastePresentation != lastPasteButtonPresentation
             || barContentRightConstraint?.constant != -desiredBarRightInset
@@ -1367,6 +1587,8 @@ final class KeyboardViewController: UIInputViewController {
         rightDockButton.isHidden = !showsFullWidthDockButtons
         micBarButton.isHidden = !showsMicButton
         micButtonRightConstraint?.constant = desiredMicRight
+        quickActionButton.isHidden = !showsQuickActionButton
+        quickActionButtonLeftConstraint?.constant = quickActionLeftEdge
         barContentLeftConstraint?.constant = desiredBarLeftInset
         barContentRightConstraint?.constant = -desiredBarRightInset
         compactPasteRightConstraint?.constant = -compactRightEdge
@@ -1432,6 +1654,21 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView.isCompactHeight = isCompactHeight
         keyboardView.mechanicalTheme = mechanicalTheme
         updateMechanicalChassisAppearance(theme: mechanicalTheme)
+
+        quickActions.panel.isOnMechanicalCase = mechanicalTheme != nil
+        quickActions.updateViews(isCompactHeight: isCompactHeight)
+        if quickActions.flow.showsPanel {
+            renderQuickActionPanel(animatedOneHanded: animatedOneHanded)
+            return
+        }
+        quickActions.panel.isHidden = true
+        if let composer = quickActions.composerSession {
+            renderQuickActionComposer(composer, animatedOneHanded: animatedOneHanded)
+            return
+        }
+        quickActions.composerBar.isHidden = true
+        composerHeightConstraint?.constant = 0
+        barContentTopConstraint?.constant = 0
 
         switch emojiPresentation {
         case .picker(let originModeID):
@@ -1526,44 +1763,10 @@ final class KeyboardViewController: UIInputViewController {
         keyboardView.alternatives = state.alternatives
         keyboardView.hitTestCharacterWeights = state.characterWeights
         keyboardView.hitTestSpaceWeight = state.spaceWeight
-        candidateBar.bottomVisualGap = keyboardView.topEdgeInset
 
         let showsTopBar = shouldShowTopBar(for: state, allowsAutocorrection: allowsAutocorrection)
-        let isChineseMode = session.activeMode.language.id == Self.chineseID
-
-        let composingText = state.composition?.presentation == .bar ? state.composition?.text : nil
-        let showsActiveCandidates = composingText != nil || !state.candidates.isEmpty
-        if showsActiveCandidates {
-            candidateBar.model = CandidateBarView.Model(
-                composingText: composingText,
-                candidates: state.candidates,
-                emphasizesLeadingCandidate: state.composition != nil,
-                isSubtle: false
-            )
-            candidateBar.isHidden = false
-        } else if isChineseMode && showsTopBar {
-            candidateBar.model = CandidateBarView.Model(
-                composingText: nil,
-                candidates: Self.idleChinesePunctuation,
-                emphasizesLeadingCandidate: false,
-                isSubtle: true
-            )
-            candidateBar.isHidden = false
-        } else {
-            candidateBar.model = CandidateBarView.Model()
-            candidateBar.isHidden = true
-        }
-
+        updateBars(for: state, languageID: session.activeMode.language.id, showsIdlePunctuation: showsTopBar)
         let suggestions = state.wordSuggestions
-        suggestionBar.suggestions = suggestions?.words ?? []
-        suggestionBar.autocorrection = suggestions?.autocorrection.map {
-            SuggestionBar.Autocorrection(typed: $0.typed, replacement: $0.replacement)
-        }
-        suggestionBar.prompt = switch suggestions?.userWordAction {
-        case .add(let word): "Add “\(word)”"
-        case .remove(let word): "Remove “\(word)”"
-        case nil: nil
-        }
 
         dictationState = dictationState.expiringAbandonedSession()
         let dictationMode = currentDictationBarMode
@@ -1571,7 +1774,7 @@ final class KeyboardViewController: UIInputViewController {
         let showsDictationOverlay = dictationMode != .hidden
         let showsMicButton = canShowDictationMic && !showsDictationOverlay
         micBarButton.isWarm = dictationState.isReadyForInPlaceDictation()
-        micBarButton.isListening = dictationState.phase == .listening
+        micBarButton.isListening = dictationState.phase == .listening && dictationState.purpose == .dictation
 
         let showsSuggestionBar = !showsDictationOverlay && candidateBar.isHidden && showsTopBar && session.activeMode.language.id == Self.englishID
         let hasSuggestionContent = !(suggestions?.words.isEmpty ?? true)
@@ -1600,10 +1803,48 @@ final class KeyboardViewController: UIInputViewController {
             allowsFullWidthDockButtons: !showsDictationOverlay,
             pastePresentation: pastePresentation,
             showsMicButton: showsMicButton,
+            showsQuickActionButton: canShowQuickActions && !showsDictationOverlay,
             animated: animatedOneHanded
         )
         updateKeysHeight(for: state)
         updateMechanicalChassisFrame()
+    }
+
+    /// Fills the candidate and suggestion bars. Shared by the host field and the Quick Actions command line.
+    private func updateBars(for state: InputMethodState, languageID: String, showsIdlePunctuation: Bool) {
+        candidateBar.bottomVisualGap = keyboardView.topEdgeInset
+        let composingText = state.composition?.presentation == .bar ? state.composition?.text : nil
+        if composingText != nil || !state.candidates.isEmpty {
+            candidateBar.model = CandidateBarView.Model(
+                composingText: composingText,
+                candidates: state.candidates,
+                emphasizesLeadingCandidate: state.composition != nil,
+                isSubtle: false
+            )
+            candidateBar.isHidden = false
+        } else if languageID == Self.chineseID && showsIdlePunctuation {
+            candidateBar.model = CandidateBarView.Model(
+                composingText: nil,
+                candidates: Self.idleChinesePunctuation,
+                emphasizesLeadingCandidate: false,
+                isSubtle: true
+            )
+            candidateBar.isHidden = false
+        } else {
+            candidateBar.model = CandidateBarView.Model()
+            candidateBar.isHidden = true
+        }
+
+        let suggestions = state.wordSuggestions
+        suggestionBar.suggestions = suggestions?.words ?? []
+        suggestionBar.autocorrection = suggestions?.autocorrection.map {
+            SuggestionBar.Autocorrection(typed: $0.typed, replacement: $0.replacement)
+        }
+        suggestionBar.prompt = switch suggestions?.userWordAction {
+        case .add(let word): "Add “\(word)”"
+        case .remove(let word): "Remove “\(word)”"
+        case nil: nil
+        }
     }
 
     private func updateMechanicalChassisAppearance(theme: MechanicalKeyboardTheme?) {
@@ -1621,8 +1862,14 @@ final class KeyboardViewController: UIInputViewController {
             if emojiKeyboardView.superview != nil {
                 emojiKeyboardView.overrideUserInterfaceStyle = .unspecified
             }
+            quickActions.panel.overrideUserInterfaceStyle = .unspecified
         }
     }
+}
+
+/// UIKit declares this as never missing, but it can be.
+@objc private protocol DocumentIdentifying {
+    @objc(documentIdentifier) optional var documentIdentifierIfAny: NSUUID? { get }
 }
 
 @objc private protocol ExtensionURLOpening {

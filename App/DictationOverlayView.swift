@@ -82,7 +82,7 @@ struct DictationOverlayView: View {
         case .listening: "Mic Ready — Return to Your App"
         case .transcribing: "Transcribing…"
         case .cleaningUp: "Polishing…"
-        case .ready: "Text Ready"
+        case .ready: coordinator.purpose == .action ? "Action Ready" : "Text Ready"
         case .error: "Microphone Unavailable"
         case .idle: "Connecting Microphone…"
         }
@@ -93,7 +93,9 @@ struct DictationOverlayView: View {
         case .listening:
             "Swipe back and keep speaking in your keyboard. Next taps won't switch apps."
         case .ready:
-            "Return to your app to insert automatically."
+            coordinator.purpose == .action
+                ? "Return to your app to check it."
+                : "Return to your app to insert automatically."
         default:
             "Keeping microphone active for 15 minutes."
         }

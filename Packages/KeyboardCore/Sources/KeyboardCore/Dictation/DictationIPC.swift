@@ -9,6 +9,12 @@ public enum DictationPhase: String, Codable, Equatable, Sendable {
     case error
 }
 
+/// What the spoken words are for. The two must never be confused: an action's words are not text for the host app.
+public enum DictationPurpose: String, Codable, Equatable, Sendable {
+    case dictation
+    case action
+}
+
 public struct DictationIPCState: Codable, Equatable, Sendable {
     public var phase: DictationPhase
     public var sessionID: String
@@ -28,6 +34,13 @@ public struct DictationIPCState: Codable, Equatable, Sendable {
     public var sessionWarmUntil: TimeInterval
     /// True while the containing app is currently in the foreground (e.g. testing inside OpenKeyboard).
     public var isHostAppActive: Bool
+    /// Optional so state saved by an earlier version still decodes.
+    private var storedPurpose: DictationPurpose?
+
+    public var purpose: DictationPurpose {
+        get { storedPurpose ?? .dictation }
+        set { storedPurpose = newValue }
+    }
 
     public init(
         phase: DictationPhase = .idle,
@@ -44,7 +57,8 @@ public struct DictationIPCState: Codable, Equatable, Sendable {
         cleanupDurationMs: Int? = nil,
         updatedAt: TimeInterval = 0,
         sessionWarmUntil: TimeInterval = 0,
-        isHostAppActive: Bool = false
+        isHostAppActive: Bool = false,
+        purpose: DictationPurpose = .dictation
     ) {
         self.phase = phase
         self.sessionID = sessionID
@@ -61,6 +75,7 @@ public struct DictationIPCState: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.sessionWarmUntil = sessionWarmUntil
         self.isHostAppActive = isHostAppActive
+        storedPurpose = purpose
     }
 
     public func isBackgroundSessionWarm(at now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
@@ -107,13 +122,18 @@ public struct DictationIPCCommand: Codable, Equatable, Sendable {
     public var action: DictationCommandAction
     public var keyboardLanguageID: String?
     public var timestamp: TimeInterval
+    private var storedPurpose: DictationPurpose?
+
+    public var purpose: DictationPurpose { storedPurpose ?? .dictation }
 
     public init(
         id: String = UUID().uuidString,
         action: DictationCommandAction,
         keyboardLanguageID: String? = nil,
+        purpose: DictationPurpose = .dictation,
         timestamp: TimeInterval = Date().timeIntervalSince1970
     ) {
+        storedPurpose = purpose
         self.id = id
         self.action = action
         self.keyboardLanguageID = keyboardLanguageID
@@ -125,24 +145,31 @@ public enum DictationDeepLink {
     public static let scheme = "openkeyboard"
     public static let host = "dictate"
 
-    public static func url(languageID: String?) -> URL? {
+    public static func url(languageID: String?, purpose: DictationPurpose = .dictation) -> URL? {
         var components = URLComponents()
         components.scheme = scheme
         components.host = host
+        var items: [URLQueryItem] = []
         if let languageID, !languageID.isEmpty {
-            components.queryItems = [URLQueryItem(name: "lang", value: languageID)]
+            items.append(URLQueryItem(name: "lang", value: languageID))
         }
+        if purpose != .dictation {
+            items.append(URLQueryItem(name: "for", value: purpose.rawValue))
+        }
+        if !items.isEmpty { components.queryItems = items }
         return components.url
     }
 
-    public static func parse(_ url: URL) -> (isDictation: Bool, languageID: String?) {
+    public static func parse(_ url: URL) -> (isDictation: Bool, languageID: String?, purpose: DictationPurpose) {
         guard url.scheme?.lowercased() == scheme,
               url.host?.lowercased() == host else {
-            return (false, nil)
+            return (false, nil, .dictation)
         }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let lang = components?.queryItems?.first(where: { $0.name == "lang" })?.value
-        return (true, lang)
+        let purpose = components?.queryItems?.first(where: { $0.name == "for" })?.value
+            .flatMap(DictationPurpose.init(rawValue:)) ?? .dictation
+        return (true, lang, purpose)
     }
 }
 
@@ -153,6 +180,7 @@ public enum DictationIPC {
     private static let stateKey = "dictation.ipc.state"
     private static let commandKey = "dictation.ipc.command"
     private static let lastConsumedTranscriptIDKey = "dictation.ipc.lastConsumedTranscriptID"
+    private static let abandonedSessionIDKey = "dictation.ipc.abandonedSessionID"
 
     public static func loadState(from defaults: UserDefaults?) -> DictationIPCState {
         guard let data = defaults?.data(forKey: stateKey),
@@ -178,10 +206,11 @@ public enum DictationIPC {
     public static func sendCommand(
         _ action: DictationCommandAction,
         keyboardLanguageID: String? = nil,
+        purpose: DictationPurpose = .dictation,
         to defaults: UserDefaults?
     ) {
         guard let defaults else { return }
-        let command = DictationIPCCommand(action: action, keyboardLanguageID: keyboardLanguageID)
+        let command = DictationIPCCommand(action: action, keyboardLanguageID: keyboardLanguageID, purpose: purpose)
         guard let data = try? JSONEncoder().encode(command) else { return }
         defaults.set(data, forKey: commandKey)
         postDarwinNotification(commandNotificationName)
@@ -193,6 +222,16 @@ public enum DictationIPC {
 
     public static func markTranscriptConsumed(_ transcriptID: String, in defaults: UserDefaults?) {
         defaults?.set(transcriptID, forKey: lastConsumedTranscriptIDKey)
+    }
+
+    /// A cancelled recording whose words must not come back. Saved, because iOS rebuilds the keyboard each time
+    /// it is shown and the words can arrive in between.
+    public static func abandonedSessionID(from defaults: UserDefaults?) -> String? {
+        defaults?.string(forKey: abandonedSessionIDKey)
+    }
+
+    public static func setAbandonedSessionID(_ sessionID: String?, in defaults: UserDefaults?) {
+        defaults?.set(sessionID, forKey: abandonedSessionIDKey)
     }
 
     public static func postDarwinNotification(_ name: String) {

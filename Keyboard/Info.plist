@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSContactsUsageDescription</key>
+	<string>OpenKeyboard finds the person you name in a Quick Action. Contacts are searched on this iPhone and never uploaded.</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>
@@ -20,5 +22,7 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>$(PRODUCT_MODULE_NAME).KeyboardViewController</string>
 	</dict>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>OpenKeyboard adds the reminders you ask for with Quick Actions.</string>
 </dict>
 </plist>

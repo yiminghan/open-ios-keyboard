@@ -15,10 +15,18 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>OpenKeyboard starts the timers you ask for with Quick Actions.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>OpenKeyboard finds the person you name in a Quick Action. Contacts are searched on this iPhone and never uploaded.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>OpenKeyboard adds the reminders you ask for with Quick Actions.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>OpenKeyboard uses the microphone to dictate text for your keyboard.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>OpenKeyboard uses on-device speech recognition to transcribe your voice.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>OpenKeyboardLocalOpenAIKey</key>
 	<string>$(OPENAI_API_KEY)</string>
 	<key>UIBackgroundModes</key>

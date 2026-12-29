@@ -50,7 +50,7 @@ struct HelpAboutView: View {
             Section("Full Access & Privacy") {
                 LabeledContent("Keyboard Enabled", value: keyboardEnabled ? "Yes" : "Not Yet")
 
-                Text("You can type with OpenKeyboard without Full Access. Turning on Allow Full Access lets the keyboard read your saved settings, play key sounds, sync custom dictionaries, and copy stickers. OpenKeyboard works offline.")
+                Text("You can type with OpenKeyboard without Full Access. Turning on Allow Full Access lets the keyboard read your saved settings, play key sounds, sync custom dictionaries, copy stickers, and run Quick Actions. Typing works offline. If voice dictation is set to Cloud, what you say or type to Quick Actions is sent to OpenAI to work out what you want. Your contacts never are.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
