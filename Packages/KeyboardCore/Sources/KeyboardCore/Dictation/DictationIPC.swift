@@ -74,6 +74,26 @@ public struct DictationIPCState: Codable, Equatable, Sendable {
     public var isBusy: Bool {
         phase == .listening || phase == .transcribing || phase == .cleaningUp
     }
+
+    /// While listening the host app republishes several times a second with the audio level.
+    private static let listeningTimeout: TimeInterval = 10
+    /// Transcription and cleanup publish only on phase changes, so allow for slow network calls.
+    private static let processingTimeout: TimeInterval = 120
+
+    /// The host app can be killed or suspended mid-dictation, leaving its last busy state persisted
+    /// forever. Once updates stop, treat the session as over so the next mic tap relaunches the app.
+    public func expiringAbandonedSession(at now: TimeInterval = Date().timeIntervalSince1970) -> DictationIPCState {
+        guard isBusy else { return self }
+        let timeout = phase == .listening ? Self.listeningTimeout : Self.processingTimeout
+        guard now - updatedAt >= timeout else { return self }
+        var expired = self
+        expired.phase = .idle
+        expired.partialTranscript = ""
+        expired.audioLevel = 0
+        expired.sessionWarmUntil = 0
+        expired.isHostAppActive = false
+        return expired
+    }
 }
 
 public enum DictationCommandAction: String, Codable, Equatable, Sendable {

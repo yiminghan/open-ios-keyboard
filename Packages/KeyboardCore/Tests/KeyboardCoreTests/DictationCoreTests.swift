@@ -86,3 +86,30 @@ import Testing
         DictationCleanupPrompt.sanitizeOutput(runaway, fallbackRaw: raw) == raw
     )
 }
+
+@Test func abandonedListeningStateExpires() {
+    let state = DictationIPCState(
+        phase: .listening,
+        partialTranscript: "hello",
+        updatedAt: 1000,
+        sessionWarmUntil: 1900,
+        isHostAppActive: true
+    )
+    #expect(state.expiringAbandonedSession(at: 1005) == state)
+
+    let expired = state.expiringAbandonedSession(at: 1011)
+    #expect(expired.phase == .idle)
+    #expect(expired.partialTranscript.isEmpty)
+    #expect(!expired.isReadyForInPlaceDictation(at: 1011))
+}
+
+@Test func processingStateToleratesSlowNetworkBeforeExpiring() {
+    let state = DictationIPCState(phase: .transcribing, updatedAt: 1000)
+    #expect(state.expiringAbandonedSession(at: 1060) == state)
+    #expect(state.expiringAbandonedSession(at: 1121).phase == .idle)
+}
+
+@Test func finishedStatesKeepTheirWarmSession() {
+    let state = DictationIPCState(phase: .ready, updatedAt: 1000, sessionWarmUntil: 1900)
+    #expect(state.expiringAbandonedSession(at: 1500) == state)
+}

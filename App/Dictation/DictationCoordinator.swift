@@ -64,7 +64,17 @@ final class DictationCoordinator {
             // User swiped back to their host app — dismiss the brief handoff card while keeping mic live.
             isDeepLinkOverlayPresented = false
         }
-        publishIPCState()
+        if isListeningWithoutAudio {
+            Task { await cancelDictation() }
+        } else {
+            publishIPCState()
+        }
+    }
+
+    /// iOS can stop the engine (route change, suspension) without an interruption notification,
+    /// which leaves `phase` claiming to listen while nothing is captured.
+    private var isListeningWithoutAudio: Bool {
+        phase == .listening && !audioEngine.isRunning
     }
 
     func handleDeepLink(_ url: URL) {
@@ -83,6 +93,9 @@ final class DictationCoordinator {
     // MARK: - Dictation Lifecycle
 
     func startDictation(keyboardLanguageID: String? = nil) async {
+        if isListeningWithoutAudio {
+            await cancelDictation()
+        }
         if phase == .listening || phase == .transcribing || phase == .cleaningUp {
             return
         }
