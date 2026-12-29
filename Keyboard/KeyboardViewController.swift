@@ -1054,7 +1054,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
 
-        dictationState = DictationIPC.loadState(from: sharedDefaults)
+        dictationState = DictationIPC.loadState(from: sharedDefaults).expiringAbandonedSession()
         if dictationState.phase == .listening {
             stopDictationFromKeyboard()
             return
@@ -1565,6 +1565,7 @@ final class KeyboardViewController: UIInputViewController {
         case nil: nil
         }
 
+        dictationState = dictationState.expiringAbandonedSession()
         let dictationMode = currentDictationBarMode
         dictationBarView.mode = dictationMode
         let showsDictationOverlay = dictationMode != .hidden
