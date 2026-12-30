@@ -105,13 +105,10 @@ enum QuickActionOnDeviceModel {
                 properties: [
                     .init(name: "action", schema: DynamicGenerationSchema(name: "\(function.name)_id", anyOf: [function.name])),
                 ] + function.parameters.map { parameter in
-                    let schema = parameter.choices.map {
-                        DynamicGenerationSchema(name: "\(function.name)_\(parameter.name)", anyOf: $0)
-                    } ?? DynamicGenerationSchema(type: String.self)
-                    return .init(
+                    .init(
                         name: parameter.name,
                         description: parameter.description,
-                        schema: schema,
+                        schema: DynamicGenerationSchema(type: String.self),
                         isOptional: !parameter.isRequired
                     )
                 }

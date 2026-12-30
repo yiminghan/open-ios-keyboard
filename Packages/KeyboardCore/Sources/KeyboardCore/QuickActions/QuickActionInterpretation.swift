@@ -6,7 +6,6 @@ public struct QuickActionFunction: Equatable, Sendable {
         public var field: QuickActionField
         public var description: String
         public var isRequired: Bool
-        public var choices: [String]?
         public var name: String { field.rawValue }
     }
 
@@ -15,7 +14,7 @@ public struct QuickActionFunction: Equatable, Sendable {
     public var description: String
     public var parameters: [Parameter]
 
-    public static func functions(for actions: [QuickAction], projects: [T3Project]) -> [QuickActionFunction] {
+    public static func functions(for actions: [QuickAction]) -> [QuickActionFunction] {
         var used: [String: Int] = [:]
         return actions.map { action in
             let base = action.kind.functionName
@@ -24,15 +23,12 @@ public struct QuickActionFunction: Equatable, Sendable {
             return QuickActionFunction(
                 name: count == 1 ? base : "\(base)_\(count)",
                 actionID: action.id,
-                description: action.modelDescription
-                    + (action.kind == .t3Thread ? " Projects: \(projects.map(\.name).joined(separator: ", "))." : ""),
+                description: action.modelDescription,
                 parameters: action.kind.fields.map { field in
                     Parameter(
                         field: field,
                         description: field.hint,
-                        // A project falls back to the default, so the model must not have to guess one.
-                        isRequired: action.kind.requiredFields.contains(field) && field != .project,
-                        choices: field == .project ? projects.map(\.name) : nil
+                        isRequired: action.kind.requiredFields.contains(field)
                     )
                 }
             )
@@ -42,9 +38,7 @@ public struct QuickActionFunction: Equatable, Sendable {
     var openAITool: [String: Any] {
         var properties: [String: Any] = [:]
         for parameter in parameters {
-            var schema: [String: Any] = ["type": "string", "description": parameter.description]
-            if let choices = parameter.choices { schema["enum"] = choices }
-            properties[parameter.name] = schema
+            properties[parameter.name] = ["type": "string", "description": parameter.description]
         }
         return [
             "type": "function",
@@ -86,8 +80,6 @@ public struct QuickActionCall: Equatable, Sendable {
 
 public struct QuickActionContext: Sendable {
     public var actions: [QuickAction]
-    public var projects: [T3Project]
-    public var lastProjectID: String?
     /// The user picked this action by hand.
     public var selectedActionID: String?
     public var now: Date
@@ -95,15 +87,11 @@ public struct QuickActionContext: Sendable {
 
     public init(
         actions: [QuickAction],
-        projects: [T3Project] = [],
-        lastProjectID: String? = nil,
         selectedActionID: String? = nil,
         now: Date = Date(),
         calendar: Calendar = .current
     ) {
         self.actions = actions
-        self.projects = projects
-        self.lastProjectID = lastProjectID
         self.selectedActionID = selectedActionID
         self.now = now
         self.calendar = calendar
@@ -115,7 +103,7 @@ public struct QuickActionContext: Sendable {
     }
 
     var functions: [QuickActionFunction] {
-        QuickActionFunction.functions(for: candidateActions, projects: projects)
+        QuickActionFunction.functions(for: candidateActions)
     }
 
     // MARK: - From a call to a draft
@@ -136,8 +124,6 @@ public struct QuickActionContext: Sendable {
             case .duration:
                 draft.duration = QuickActionTimeParser.duration(from: argument(.duration))
                     ?? QuickActionTimeParser.duration(from: heard)
-            case .project:
-                draft.setProject(project(named: argument(.project), heard: heard))
             case .person:
                 let name = argument(.person)
                 if Self.isMentioned(name, in: heard) { draft[text: .person] = name }
@@ -154,7 +140,11 @@ public struct QuickActionContext: Sendable {
                 // Models like to repeat the shortcut’s name here.
                 let input = argument(.input)
                 if input.caseInsensitiveCompare(action.name) != .orderedSame { draft[text: .input] = input }
-            case .message, .title, .idea:
+                // They also leave out words that follow the name.
+                if draft[text: .input].isEmpty {
+                    draft[text: .input] = QuickActionRules.shortcutInput(in: heard, name: action.name) ?? ""
+                }
+            case .message, .title:
                 draft[text: field] = Self.sentenceCased(argument(field))
             }
         }
@@ -180,17 +170,7 @@ public struct QuickActionContext: Sendable {
         }
     }
 
-    func project(named name: String, heard: String) -> T3Project? {
-        if let named = projects.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
-           Self.isMentioned(named.name, in: heard) {
-            return named
-        }
-        let mentioned = projects.filter { Self.isMentioned($0.name, in: heard) }
-        if let longest = mentioned.max(by: { $0.name.count < $1.name.count }) { return longest }
-        return projects.first { $0.id == lastProjectID } ?? (projects.count == 1 ? projects.first : nil)
-    }
-
-    /// Loose on spacing, case and punctuation, so “open iOS keyboard” matches `open-ios-keyboard`.
+    /// Loose on spacing, case and punctuation, so “mary ann” matches “Mary-Ann”.
     static func isMentioned(_ phrase: String, in heard: String) -> Bool {
         func squashed(_ text: String) -> String {
             text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
@@ -217,7 +197,6 @@ public struct QuickActionContext: Sendable {
         var draft = QuickActionDraft(action: action, heard: heard)
         let fields = action.kind.fields
         if fields.contains(.duration) { draft.duration = QuickActionTimeParser.duration(from: heard) }
-        if fields.contains(.project) { draft.setProject(project(named: "", heard: heard)) }
         if fields.contains(.due), let scan = QuickActionTimeParser.scan(heard, now: now, calendar: calendar) {
             draft.due = scan.due
             draft[text: action.kind.primaryTextField] = Self.sentenceCased(scan.remainder)
@@ -240,10 +219,6 @@ public enum QuickActionPrompt {
         ]
         if !isForced {
             lines.append("If no action fits, choose none.")
-            if let thread = functions.first(where: { $0.parameters.contains { $0.field == .project } }) {
-                let names = thread.parameters.compactMap(\.choices).joined().joined(separator: ", ")
-                lines.append("A command that says what one of the projects (\(names)) should do is for \(thread.name).")
-            }
         }
         return lines.joined(separator: "\n")
     }
@@ -378,14 +353,6 @@ public enum QuickActionRules {
                 draft[text: .message] = String(match.2)
                 return draft
             }
-        }
-
-        if let action = action(.t3Thread), context.selectedActionID == nil,
-           let match = command.firstMatch(of: #/(?i)^(?:please )?(?:start|kick off|create|open)(?: a| an)?(?: new)?(?: t3)?(?: code)? thread(?: (?:in|for|on|to))?[\s:,]*(.*)$/#) {
-            var draft = QuickActionDraft(action: action, heard: heard)
-            draft.setProject(context.project(named: "", heard: heard))
-            draft[text: .idea] = QuickActionContext.sentenceCased(String(match.1))
-            return draft
         }
         return nil
     }

@@ -560,7 +560,6 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         syncWithHost()
         syncDictationState()
-        quickActions.keyboardWillAppear()
         keySoundPlayer.activate()
     }
 

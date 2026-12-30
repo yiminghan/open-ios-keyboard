@@ -56,8 +56,6 @@ public struct QuickActionDraft: Codable, Equatable, Sendable, Identifiable {
     public var unreadDue: String?
     public var duration: TimeInterval?
     public var contact: QuickActionContact?
-    public var projectID: String?
-    public var projectName: String?
 
     public init(id: String = UUID().uuidString, action: QuickAction, heard: String = "") {
         self.id = id
@@ -74,18 +72,12 @@ public struct QuickActionDraft: Codable, Equatable, Sendable, Identifiable {
         }
     }
 
-    public mutating func setProject(_ project: T3Project?) {
-        projectID = project?.id
-        projectName = project?.name
-    }
-
     public func isFilled(_ field: QuickActionField) -> Bool {
         switch field {
         case .due: due != nil
         case .duration: duration.map(QuickActionTimeParser.isValidDuration) ?? false
-        case .project: projectID != nil
         case .person: contact != nil || !self[text: .person].isEmpty
-        case .message, .title, .label, .idea, .input: !self[text: field].isEmpty
+        case .message, .title, .label, .input: !self[text: field].isEmpty
         }
     }
 
@@ -99,9 +91,8 @@ public struct QuickActionDraft: Codable, Equatable, Sendable, Identifiable {
         switch field {
         case .due: due?.displayText(now: now)
         case .duration: duration.map(QuickActionTimeParser.displayText(forDuration:))
-        case .project: projectName
         case .person: contact?.name ?? (isFilled(.person) ? self[text: .person] : nil)
-        case .message, .title, .label, .idea, .input: isFilled(field) ? self[text: field] : nil
+        case .message, .title, .label, .input: isFilled(field) ? self[text: field] : nil
         }
     }
 }

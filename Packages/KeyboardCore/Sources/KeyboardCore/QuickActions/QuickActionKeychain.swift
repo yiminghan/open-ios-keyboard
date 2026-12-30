@@ -10,19 +10,6 @@ public enum QuickActionKeychain {
         KeyboardSettings.appGroupIdentifier(forBundleIdentifier: Bundle.main.bundleIdentifier)
     }
 
-    public static func webhookURL(forProject id: String) -> URL? {
-        load(webhookAccount(id)).flatMap(T3Webhook.validatedURL)
-    }
-
-    @discardableResult
-    public static func saveWebhookURL(_ url: URL, forProject id: String) -> Bool {
-        save(url.absoluteString, account: webhookAccount(id))
-    }
-
-    public static func removeWebhookURL(forProject id: String) {
-        delete(webhookAccount(id))
-    }
-
     /// A copy of the dictation key, so the keyboard can ask the same service what a command means.
     public static var openAIKey: String {
         get { load(openAIAccount) ?? "" }
@@ -31,8 +18,6 @@ public enum QuickActionKeychain {
             if newValue.isEmpty { delete(openAIAccount) } else { save(newValue, account: openAIAccount) }
         }
     }
-
-    private static func webhookAccount(_ projectID: String) -> String { "t3.webhook.\(projectID)" }
 
     private static func query(_ account: String) -> [String: Any] {
         [
@@ -54,13 +39,12 @@ public enum QuickActionKeychain {
         return String(data: data, encoding: .utf8)
     }
 
-    @discardableResult
-    private static func save(_ value: String, account: String) -> Bool {
+    private static func save(_ value: String, account: String) {
         delete(account)
         var attributes = query(account)
         attributes[kSecValueData as String] = Data(value.utf8)
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess
+        SecItemAdd(attributes as CFDictionary, nil)
     }
 
     private static func delete(_ account: String) {

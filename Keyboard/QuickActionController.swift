@@ -40,7 +40,7 @@ final class QuickActionController {
 
     private let sharedDefaults: UserDefaults?
     private let host: Host
-    private let runner: QuickActionRunner
+    private let runner = QuickActionRunner()
 
     let panel = QuickActionPanelView()
     let composerBar = QuickActionComposerView()
@@ -48,7 +48,6 @@ final class QuickActionController {
     init(sharedDefaults: UserDefaults?, host: Host) {
         self.sharedDefaults = sharedDefaults
         self.host = host
-        runner = QuickActionRunner(defaults: sharedDefaults)
 
         panel.onStop = { [weak self] in self?.stopListening() }
         panel.onCancel = { [weak self] in self?.cancel() }
@@ -84,11 +83,6 @@ final class QuickActionController {
     func reloadSettings(dictation: DictationSettings) {
         settings = QuickActionStore.load(from: sharedDefaults)
         isDictationEnabled = dictation.isEnabled
-    }
-
-    func keyboardWillAppear() {
-        guard host.hasFullAccess() else { return }
-        Task { await runner.sendWaitingThreads() }
     }
 
     func keyboardWillDisappear() {
@@ -277,8 +271,6 @@ final class QuickActionController {
     private func context() -> QuickActionContext {
         QuickActionContext(
             actions: settings.runnableActions,
-            projects: settings.projects,
-            lastProjectID: QuickActionStore.lastProjectID(from: sharedDefaults),
             selectedActionID: flow.selectedActionID
         )
     }
@@ -352,9 +344,6 @@ final class QuickActionController {
             guard let index = Int(id), contactOptions.indices.contains(index) else { return }
             let contact = contactOptions[index]
             updateAndReturn { $0.contact = contact }
-        case .choose(.project):
-            let project = settings.projects.first { $0.id == id }
-            updateAndReturn { $0.setProject(project) }
         default:
             break
         }
@@ -548,14 +537,6 @@ final class QuickActionController {
                 },
                 otherTitle: "Someone Else"
             )
-        case .choose(.project):
-            return .options(
-                title: "Which project?",
-                options: settings.projects.map {
-                    .init(id: $0.id, title: $0.name, detail: "", isSelected: $0.id == flow.draft?.projectID)
-                },
-                otherTitle: nil
-            )
         case .choose(.duration):
             return .duration(flow.draft?.duration)
         case .choose:
@@ -603,10 +584,9 @@ final class QuickActionController {
         switch field {
         case .due: draft.unreadDue.map { "Set a time for “\($0)”" } ?? "No date"
         case .duration: "Set a length"
-        case .project: "Pick a project"
         case .label, .input: "Optional"
         case .person: "Add a name"
-        case .message, .title, .idea: "Add text"
+        case .message, .title: "Add text"
         }
     }
 }

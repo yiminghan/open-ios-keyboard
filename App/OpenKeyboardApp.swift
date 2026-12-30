@@ -31,26 +31,6 @@ struct OpenKeyboardApp: App {
                 .sheet(item: $quickActions.run) { _ in
                     QuickActionRunView()
                 }
-                .alert(
-                    linkTitle,
-                    isPresented: Binding(
-                        get: { quickActions.pendingLink != nil },
-                        set: { if !$0 { quickActions.pendingLink = nil } }
-                    ),
-                    presenting: quickActions.pendingLink
-                ) { link in
-                    Button("Cancel", role: .cancel) {}
-                    Button("Link") { quickActions.confirmPendingLink(link) }
-                } message: { link in
-                    Text(
-                        (quickActions.isLinked(link.name) ? "This replaces the current link. " : "")
-                            + "Ideas you send from the keyboard will go to \(link.host). Only continue if you made this link."
-                    )
-                }
         }
-    }
-
-    private var linkTitle: String {
-        "Link \(quickActions.pendingLink?.name ?? "project")?"
     }
 }

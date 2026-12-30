@@ -2,6 +2,9 @@ import Foundation
 
 /// Runs a shortcut through the Shortcuts app, the only way iOS lets another app do it.
 public enum ShortcutLink {
+    /// Opens the Shortcuts app.
+    public static let app = URL(string: "shortcuts://")!
+
     public static func run(name: String, input: String = "") -> URL? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return nil }

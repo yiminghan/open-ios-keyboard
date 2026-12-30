@@ -1,7 +1,7 @@
 import KeyboardCore
 import SwiftUI
 
-/// Finishes actions the keyboard could not run by itself, and handles links that add a T3 project.
+/// Finishes actions the keyboard could not run by itself, and holds the settings.
 @Observable
 @MainActor
 final class QuickActionCoordinator {
@@ -21,26 +21,17 @@ final class QuickActionCoordinator {
         var id: String { draft.id }
     }
 
-    struct PendingLink: Identifiable {
-        let id = UUID()
-        let name: String
-        let url: URL
-        var host: String { url.host() ?? "" }
-    }
-
     var run: Run?
-    var pendingLink: PendingLink?
     var isShowingSettings = false
 
     private let defaults = KeyboardSettings.sharedDefaults()
-    private var runner: QuickActionRunner { QuickActionRunner(defaults: defaults) }
+    private let runner = QuickActionRunner()
 
     private init() {}
 
     func appDidBecomeActive() {
         DictationKeychain.rememberBundledKeys()
         QuickActionKeychain.openAIKey = DictationKeychain.load(.openAIAPIKey)
-        Task { await runner.sendWaitingThreads() }
     }
 
     /// A finished action has nothing left to say once the user has gone back to what they were doing.
@@ -56,9 +47,6 @@ final class QuickActionCoordinator {
             guard let draft = QuickActionHandoff.take(id: id, from: defaults) else { return true }
             run = Run(draft: draft)
             Task { await start(draft) }
-        case .linkT3(let name, let webhook):
-            guard let url = T3Webhook.validatedURL(webhook) else { return true }
-            pendingLink = PendingLink(name: name, url: url)
         case .settings:
             isShowingSettings = true
         }
@@ -81,7 +69,7 @@ final class QuickActionCoordinator {
             if access == .notAsked { access = await QuickActionRunner.requestTimerAccess() }
             guard access == .granted else { return show(.needsPermission("Allow Alarms to start this timer."), for: draft) }
             show(.finished(await TimerStarter.start(draft)), for: draft)
-        case .t3Thread, .shortcut:
+        case .shortcut:
             await runHere(draft)
         }
     }
@@ -128,31 +116,7 @@ final class QuickActionCoordinator {
         run?.step = step
     }
 
-    // MARK: - Projects
-
-    func confirmPendingLink(_ link: PendingLink) {
-        _ = linkProject(named: link.name, url: link.url)
-        isShowingSettings = true
-    }
-
-    func linkProject(named name: String, url: URL) -> Bool {
-        var settings = QuickActionStore.load(from: defaults)
-        let project = settings.linkProject(named: name.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard QuickActionKeychain.saveWebhookURL(url, forProject: project.id) else { return false }
-        save(settings)
-        return true
-    }
-
-    func removeProject(id: String) {
-        QuickActionKeychain.removeWebhookURL(forProject: id)
-        var settings = QuickActionStore.load(from: defaults)
-        settings.removeProject(id: id)
-        save(settings)
-    }
-
-    func isLinked(_ name: String) -> Bool {
-        QuickActionStore.load(from: defaults).projects.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-    }
+    // MARK: - Settings
 
     func loadSettings() -> QuickActionSettings {
         QuickActionStore.load(from: defaults)

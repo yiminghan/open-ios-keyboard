@@ -19,19 +19,12 @@ private func temporaryDefaults() -> (UserDefaults, String) {
     return (UserDefaults(suiteName: suite)!, suite)
 }
 
-private let projects = [
-    T3Project(id: "ok", name: "open-ios-keyboard"),
-    T3Project(id: "hz", name: "hanzi"),
-]
-private let threadAction = QuickAction(id: "default.t3Thread", kind: .t3Thread)
 private let water = QuickAction(id: "w", kind: .shortcut, name: "Log Water", whenToUse: "When I say how much I drank.")
 private let lights = QuickAction(id: "l", kind: .shortcut, name: "关灯")
 
-private func context(selected: String? = nil, last: String? = nil) -> QuickActionContext {
+private func context(selected: String? = nil) -> QuickActionContext {
     QuickActionContext(
         actions: QuickActionSettings.defaultActions + [water, lights],
-        projects: projects,
-        lastProjectID: last,
         selectedActionID: selected,
         now: date(),
         calendar: calendar
@@ -141,16 +134,8 @@ func readsLengths(phrase: String, seconds: TimeInterval) {
     #expect(disabled.draft(from: QuickActionCall(function: "text_someone", arguments: ["person": "Mom"]), heard: "Mom") == nil)
 }
 
-@Test func projectComesFromTheCommandOrTheDefault() throws {
-    let call = QuickActionCall(function: "start_coding_thread", arguments: ["idea": "fix the crash", "project": "hanzi"])
-    let spoken = try #require(context(last: "hz").draft(from: call, heard: "open iOS keyboard, fix the crash"))
-    #expect(spoken.projectID == "ok")
-    #expect(try #require(context(last: "hz").draft(from: call, heard: "fix the crash")).projectID == "hz")
-    #expect(try #require(context().draft(from: call, heard: "fix the crash")).missingFields == [.project])
-}
-
 @Test func shortcutsGetTheirOwnFunctions() throws {
-    let functions = QuickActionFunction.functions(for: [lights, water], projects: [])
+    let functions = QuickActionFunction.functions(for: [lights, water])
     #expect(functions.map(\.name) == ["run_shortcut", "run_shortcut_2"])
     #expect(functions[0].description.contains("关灯"))
     #expect(functions[1].actionID == "w" && functions[1].description.contains("When I say how much I drank."))
@@ -160,6 +145,8 @@ func readsLengths(phrase: String, seconds: TimeInterval) {
     #expect(draft.action.id == "w" && draft[text: .input] == "500 ml" && draft.isComplete)
     let repeated = QuickActionCall(function: "run_shortcut", arguments: ["input": "log water"])
     #expect(try #require(context().draft(from: repeated, heard: "log water"))[text: .input].isEmpty)
+    let forgotten = QuickActionCall(function: "run_shortcut", arguments: [:])
+    #expect(try #require(context().draft(from: forgotten, heard: "run log water 500 ml"))[text: .input] == "500 ml")
 }
 
 @Test(arguments: [
@@ -199,17 +186,16 @@ func rulesLeaveOtherCommandsAlone(command: String) {
     #expect(QuickActionOpenAI.reply(from: Data("oops".utf8)) == nil)
 }
 
-@Test func modelRequestNeverHoldsContactsOrAddresses() throws {
+@Test func modelRequestNeverHoldsContacts() throws {
     let body = try QuickActionOpenAI.requestBody(heard: "text Alex hi", context: context())
     let text = try #require(String(data: body, encoding: .utf8))
-    #expect(!text.contains("hooks") && !text.lowercased().contains("phone number"))
+    #expect(!text.lowercased().contains("phone number"))
 }
 
 @Test(arguments: [
     ("set a timer for 20 minutes", "timer"), ("倒计时二十分钟", "timer"),
     ("remind me to buy milk tomorrow", "reminder"), ("提醒我明天下午三点开会", "reminder"),
     ("text Alex I'm running late", "message"), ("给妈妈发短信说我晚点到", "message"),
-    ("start a thread in hanzi to add dark mode", "t3Thread"),
 ])
 func rulesCoverPlainCommands(command: String, kind: String) {
     #expect(QuickActionRules.interpret(command, context: context())?.action.kind.rawValue == kind)
@@ -229,7 +215,6 @@ func rulesCoverPlainCommands(command: String, kind: String) {
     let draft = context().manualDraft(for: QuickAction(kind: .reminder), heard: "dentist friday at 2pm")
     #expect(draft[text: .title] == "Dentist")
     #expect(draft.due == QuickActionDue(date: date(1, 14, month: 1, year: 2027), hasTime: true))
-    #expect(context().manualDraft(for: threadAction, heard: "").missingFields == [.project, .idea])
 }
 
 // MARK: - Contacts
@@ -269,103 +254,12 @@ private func person(_ given: String, _ family: String = "", nickname: String = "
     #expect(person("Sam", phones: 3).contacts.map(\.phone) == ["555-0101", "555-0100", "555-0102"])
 }
 
-// MARK: - T3
-
-private let webhook = "https://relay.example.com/v1/hooks/0123456789abcdef/hook1/secret-token"
-
-@Test func webhookAddressesAreChecked() {
-    #expect(T3Webhook.validatedURL(" \(webhook)\n") != nil)
-    for bad in ["http://relay.example.com/v1/hooks/a/b/c", "https://relay.example.com/", "https://u:p@relay.example.com/v1/hooks/a/b/c",
-                "https://relay.example.com/v1/hooks/a/b", "file:///v1/hooks/a/b/c", "", "hello"] {
-        #expect(T3Webhook.validatedURL(bad) == nil, "\(bad)")
-    }
-}
-
-@Test func webhookRequestAndOutcomes() throws {
-    let delivery = T3Delivery(id: "d1", projectID: "hz", projectName: "hanzi", idea: "Add dark mode", createdAt: 0)
-    let request = try T3Webhook.request(for: delivery, url: #require(T3Webhook.validatedURL(webhook)))
-    let body = try #require(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String])
-    #expect(body["id"] == "d1" && body["idea"] == "Add dark mode" && body["project"] == "hanzi")
-    #expect(T3Webhook.outcome(forStatus: 202) == .accepted)
-    #expect(T3Webhook.outcome(forStatus: 429) == .retry)
-    #expect(T3Webhook.outcome(forStatus: 503) == .retry)
-    for status in [302, 400, 401, 403, 404, 409, 413] {
-        guard case .rejected = T3Webhook.outcome(forStatus: status) else {
-            Issue.record("\(status) should be rejected")
-            continue
-        }
-    }
-}
-
-private final class Counter: @unchecked Sendable {
-    var ids: [String] = []
-}
-
-@Test func offlineIdeasWaitAndKeepTheirID() async throws {
-    let (defaults, suite) = temporaryDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let store = SharedDefaults(defaults)
-    let sent = Counter()
-    let online = Counter()
-    let sender = T3Sender(transport: { request in
-        let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
-        sent.ids.append(body["id"] ?? "")
-        if online.ids.isEmpty { throw URLError(.notConnectedToInternet) }
-        return 202
-    }, webhookURL: { _ in T3Webhook.validatedURL(webhook) })
-    let delivery = T3Delivery(id: "d1", projectID: "hz", projectName: "hanzi", idea: "x")
-
-    #expect(await sender.send(delivery, defaults: store) == .queued)
-    #expect(T3Outbox.load(from: defaults).map(\.id) == ["d1"])
-    let stored = try #require(defaults.data(forKey: QuickActionStore.Key.outbox).flatMap { String(data: $0, encoding: .utf8) })
-    #expect(!stored.contains("secret-token"))
-
-    online.ids = ["yes"]
-    #expect(await sender.flush(defaults: store) == 1)
-    #expect(T3Outbox.load(from: defaults).isEmpty)
-    #expect(sent.ids == ["d1", "d1"])
-}
-
-@Test func rejectedAndUnlinkedIdeasAreNotRetried() async {
-    let (defaults, suite) = temporaryDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let store = SharedDefaults(defaults)
-    let delivery = T3Delivery(id: "d1", projectID: "hz", projectName: "hanzi", idea: "x")
-    let gone = T3Sender(transport: { _ in 404 }, webhookURL: { _ in T3Webhook.validatedURL(webhook) })
-    guard case .rejected = await gone.send(delivery, defaults: store) else { Issue.record("expected rejection"); return }
-    let unlinked = T3Sender(transport: { _ in 202 }, webhookURL: { _ in nil })
-    guard case .rejected = await unlinked.send(delivery, defaults: store) else { Issue.record("expected rejection"); return }
-    #expect(T3Outbox.load(from: defaults).isEmpty)
-}
-
-@Test func savedIdeaRefusedLaterWaitsForTheProjectToBeLinkedAgain() async {
-    let (defaults, suite) = temporaryDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let store = SharedDefaults(defaults)
-    T3Outbox.add(T3Delivery(id: "d1", projectID: "hz", projectName: "hanzi", idea: "x"), to: defaults)
-    let refused = T3Sender(transport: { _ in 409 }, webhookURL: { _ in T3Webhook.validatedURL(webhook) })
-    #expect(await refused.flush(defaults: store) == 0)
-    #expect(T3Outbox.load(from: defaults).map(\.id) == ["d1"])
-    let relinked = T3Sender(transport: { _ in 202 }, webhookURL: { _ in T3Webhook.validatedURL(webhook) })
-    #expect(await relinked.flush(defaults: store) == 1)
-    #expect(T3Outbox.load(from: defaults).isEmpty)
-}
-
-@Test func outboxExpiresBeforeDuplicatesArePossible() {
-    let (defaults, suite) = temporaryDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let old = T3Delivery(id: "d1", projectID: "hz", projectName: "hanzi", idea: "x", createdAt: Date().timeIntervalSince1970)
-    T3Outbox.add(old, to: defaults)
-    #expect(T3Outbox.load(from: defaults, now: old.createdAt + 6 * 86_400).isEmpty)
-}
-
 // MARK: - Links and storage
 
 @Test func deepLinksRoundTrip() throws {
-    for link in [QuickActionDeepLink.run(id: "abc"), .linkT3(name: "hanzi", webhook: webhook), .settings] {
+    for link in [QuickActionDeepLink.run(id: "abc"), .settings] {
         #expect(try QuickActionDeepLink(#require(link.url)) == link)
     }
-    #expect(QuickActionDeepLink(URL(string: "openkeyboard://link-t3?name=x&url=http://evil.example")!) == nil)
     #expect(QuickActionDeepLink(URL(string: "openkeyboard://dictate")!) == nil)
     #expect(QuickActionDeepLink(URL(string: "https://run-action?id=1")!) == nil)
 }
@@ -382,33 +276,26 @@ private final class Counter: @unchecked Sendable {
     #expect(QuickActionHandoff.take(id: "a", from: defaults) == nil)
 }
 
-@Test func settingsPersistAndHideUnlinkedT3() {
+@Test func settingsPersist() {
     let (defaults, suite) = temporaryDefaults()
     defer { defaults.removePersistentDomain(forName: suite) }
     #expect(QuickActionStore.load(from: defaults).runnableActions.map(\.kind) == [.message, .reminder, .timer])
     var settings = QuickActionSettings()
-    let project = settings.linkProject(named: "hanzi")
-    let relinked = settings.linkProject(named: "Hanzi")
-    #expect(relinked.id == project.id)
-    #expect(settings.runnableActions.contains { $0.kind == .t3Thread })
     settings.upsert(water)
     settings.setEnabled(false, for: .reminder)
     QuickActionStore.save(settings, to: defaults)
     #expect(QuickActionStore.load(from: defaults) == settings)
-    settings.removeProject(id: project.id)
-    #expect(!settings.runnableActions.contains { $0.kind == .t3Thread })
     settings.isEnabled = false
     #expect(settings.runnableActions.isEmpty)
 }
 
-@Test func olderSettingsGainEveryBuiltInAction() throws {
+@Test func olderSettingsKeepSwitchesAndShortcuts() throws {
     let (defaults, suite) = temporaryDefaults()
     defer { defaults.removePersistentDomain(forName: suite) }
-    let old = #"{"isEnabled":true,"projects":[{"id":"hz","name":"hanzi"}],"actions":[{"id":"x","kind":"timer","name":"Tea","whenToUse":"tea","isEnabled":false,"hints":{"label":"y"}},{"id":"y","kind":"reminder","name":"Groceries","whenToUse":"food","isEnabled":true,"hints":{},"reminderListID":"z"}]}"#
+    let old = #"{"isEnabled":true,"projects":[{"id":"hz","name":"hanzi"}],"actions":[{"id":"x","kind":"timer","name":"Tea","whenToUse":"tea","isEnabled":false,"hints":{"label":"y"}},{"id":"y","kind":"reminder","name":"Groceries","whenToUse":"food","isEnabled":true,"hints":{},"reminderListID":"z"},{"id":"t","kind":"t3Thread","name":"Start T3 Thread","whenToUse":"","isEnabled":true},{"id":"w","kind":"shortcut","name":"Log Water","whenToUse":"","isEnabled":true}]}"#
     defaults.set(Data(old.utf8), forKey: QuickActionStore.Key.settings)
     let settings = QuickActionStore.load(from: defaults)
-    #expect(settings.projects.map(\.id) == ["hz"])
-    #expect(settings.actions.map(\.name) == ["Text Someone", "Reminder", "Timer", "Start T3 Thread"])
+    #expect(settings.actions.map(\.name) == ["Text Someone", "Reminder", "Timer", "Log Water"])
     #expect(settings.actions.map(\.isEnabled) == [true, true, false, true])
 }
 

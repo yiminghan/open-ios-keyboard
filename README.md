@@ -14,7 +14,6 @@ pinyin on a 9-key pad (九宫格).
 | `Packages/KeyboardCore/` | Languages, input methods, word suggestions and corrections, emoji/text-emoji/sticker catalogs, key layouts and key geometry. Plain Swift with no UIKit, so its tests run on a Mac. |
 | `Tools/make_word_list.py` | The script that builds the English word list. |
 | `Tools/pinyin/` | The script that builds the pinyin dictionary, and the word list it is built from. |
-| `Tools/link-t3-project` | Shows a QR code that links a T3 Code project to Quick Actions on your iPhone. |
 | `Tools/emoji/` | The script that builds the Unicode emoji catalog and English / Simplified Chinese search keywords. |
 
 ## Languages and input methods
@@ -129,8 +128,7 @@ built-in actions are only switched on or off, under Quick Actions in the app.
 | Text Someone | Finds the person in Contacts on the iPhone, then opens OpenKeyboard with the message ready. You tap Send. |
 | Reminder | In the keyboard, with Undo. The first one opens OpenKeyboard to ask for access. |
 | Timer | Opens OpenKeyboard to start it, because AlarmKit does not work in extensions. The countdown shows in the app, in the Dynamic Island and on the Lock Screen, with pause and cancel. iOS does not let other apps add timers to the Clock app. |
-| Start T3 Thread | In the keyboard. Sends an idea to a [T3 Code](https://t3.codes) project. Without a connection the idea is saved and sent the next time the keyboard opens. |
-| Your shortcuts | Opens the Shortcuts app to run it, with any extra words as its input. Add it under Quick Actions by its exact name, since iOS does not let apps list your shortcuts. |
+| Your shortcuts | Opens the Shortcuts app to run it, with any extra words as its input. |
 
 It needs Allow Full Access. Working out the action uses OpenAI when voice
 dictation is set to Cloud and has a key, otherwise Apple's on-device model, and
@@ -138,19 +136,23 @@ simple rules when neither is available. The model only copies words out of the
 command: dates, times and contacts are always worked out on the iPhone, and the
 contact list is never sent.
 
-### Linking a T3 Code project
+### Adding your own
 
-1. In T3 Code, add a scheduled task to the project with a webhook trigger and a
-   new thread per run. Put `{{body.idea}}` in its prompt where the idea should
-   go; without it the thread starts empty. Set the replay key to `{{body.id}}`
-   so a retry cannot start a second thread.
-2. Copy the webhook address, run `Tools/link-t3-project <project name>`, scan
-   the code with the iPhone's Camera, and tap Link. Or paste the address under
-   Quick Actions > Link a Project.
+Make the shortcut in Apple's Shortcuts app first. Then add it under Quick
+Actions > Add from Shortcuts by its exact name, since iOS does not let apps list
+your shortcuts. Say its name to run it, such as "run Log Water 500 ml".
 
-The address works like a password: anyone who has it can start threads on your
-Mac. The app keeps it in the Keychain and the script never writes it down. To
-turn it off, pause or delete the task in T3 Code.
+A shortcut can also start a [T3 Code](https://t3.codes) thread:
+
+1. In T3 Code, add a scheduled task with a webhook trigger to the project. Put
+   `{{body.idea}}` in its prompt and copy the webhook address.
+2. In Shortcuts, make a shortcut with Get Contents of URL and paste the address.
+   Set Method to POST and Request Body to JSON, then add a text field named
+   `idea` set to Shortcut Input. Name it, for example, New Idea.
+3. Add it to the keyboard, then say "run New Idea" and your idea. iOS asks for
+   permission the first time.
+
+Keep the address private: anyone who has it can start threads on your computer.
 
 ## Build and run
 

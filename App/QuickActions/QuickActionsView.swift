@@ -6,7 +6,6 @@ struct QuickActionsView: View {
 
     @State private var settings = QuickActionCoordinator.shared.loadSettings()
     @State private var editing: QuickAction?
-    @State private var isLinkingProject = false
 
     var body: some View {
         Form {
@@ -27,7 +26,6 @@ struct QuickActionsView: View {
                     }
                 }
                 shortcutsSection
-                if settings.isEnabled(.t3Thread) { projectsSection }
             }
         }
         .navigationTitle("Quick Actions")
@@ -39,9 +37,7 @@ struct QuickActionsView: View {
                 onSave: save
             )
         }
-        .sheet(isPresented: $isLinkingProject, onDismiss: reload) { LinkT3ProjectView() }
         .onAppear(perform: reload)
-        .onChange(of: coordinator.pendingLink == nil) { reload() }
         .onChange(of: settings) { coordinator.save(settings) }
     }
 
@@ -64,34 +60,12 @@ struct QuickActionsView: View {
             Button {
                 editing = QuickAction(kind: .shortcut, name: "")
             } label: {
-                Label("Add Shortcut", systemImage: "plus")
+                Label("Add from Shortcuts", systemImage: "plus")
             }
         } header: {
             Text("Your Shortcuts")
         } footer: {
-            Text("Run anything from the Shortcuts app by asking for it.")
-        }
-    }
-
-    private var projectsSection: some View {
-        Section {
-            ForEach(settings.projects) { Text($0.name) }
-                .onDelete { offsets in
-                    let ids = offsets.map { settings.projects[$0].id }
-                    ids.forEach(coordinator.removeProject)
-                    reload()
-                }
-            Button {
-                isLinkingProject = true
-            } label: {
-                Label("Link a Project", systemImage: "plus")
-            }
-        } header: {
-            Text("T3 Projects")
-        } footer: {
-            if settings.projects.isEmpty {
-                Text("Start T3 Thread shows on the keyboard once a project is linked.")
-            }
+            Text("Make a shortcut in Apple’s Shortcuts app first. Then add it here to run it from the keyboard.")
         }
     }
 

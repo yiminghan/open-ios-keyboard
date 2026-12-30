@@ -4,12 +4,11 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
     case message
     case reminder
     case timer
-    case t3Thread
     /// Any shortcut from the Shortcuts app, added by the user.
     case shortcut
 
     /// Always there, and only ever on or off.
-    public static let builtIn: [QuickActionKind] = [.message, .reminder, .timer, .t3Thread]
+    public static let builtIn: [QuickActionKind] = [.message, .reminder, .timer]
 
     public var id: String { rawValue }
 
@@ -18,7 +17,6 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
         case .message: "Text Someone"
         case .reminder: "Reminder"
         case .timer: "Timer"
-        case .t3Thread: "Start T3 Thread"
         case .shortcut: "Shortcut"
         }
     }
@@ -28,7 +26,6 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
         case .message: "message.fill"
         case .reminder: "checklist"
         case .timer: "timer"
-        case .t3Thread: "chevron.left.forwardslash.chevron.right"
         case .shortcut: "square.2.layers.3d.fill"
         }
     }
@@ -39,7 +36,6 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
         case .message: "When I ask to text, message or tell a person something."
         case .reminder: "When I ask to be reminded, or name something I need to do."
         case .timer: "When I ask for a timer or a countdown."
-        case .t3Thread: "When I have an idea or a task for one of my coding projects."
         case .shortcut: "When I ask for it by name."
         }
     }
@@ -49,7 +45,6 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
         case .message: "Open to Send"
         case .reminder: "Add Reminder"
         case .timer: "Start Timer"
-        case .t3Thread: "Start Thread"
         case .shortcut: "Run Shortcut"
         }
     }
@@ -60,7 +55,6 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
         case .message: [.person, .message]
         case .reminder: [.title, .due]
         case .timer: [.duration, .label]
-        case .t3Thread: [.project, .idea]
         case .shortcut: [.input]
         }
     }
@@ -70,7 +64,6 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
         case .message: [.person]
         case .reminder: [.title]
         case .timer: [.duration]
-        case .t3Thread: [.project, .idea]
         case .shortcut: []
         }
     }
@@ -81,7 +74,6 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
         case .message: .message
         case .reminder: .title
         case .timer: .label
-        case .t3Thread: .idea
         case .shortcut: .input
         }
     }
@@ -91,7 +83,6 @@ public enum QuickActionKind: String, Codable, CaseIterable, Hashable, Sendable, 
         case .message: "text_someone"
         case .reminder: "add_reminder"
         case .timer: "start_timer"
-        case .t3Thread: "start_coding_thread"
         case .shortcut: "run_shortcut"
         }
     }
@@ -104,8 +95,6 @@ public enum QuickActionField: String, Codable, CaseIterable, Hashable, Sendable 
     case due
     case duration
     case label
-    case project
-    case idea
     case input
 
     public var displayName: String {
@@ -116,8 +105,6 @@ public enum QuickActionField: String, Codable, CaseIterable, Hashable, Sendable 
         case .due: "When"
         case .duration: "Length"
         case .label: "Name"
-        case .project: "Project"
-        case .idea: "Idea"
         case .input: "Input"
         }
     }
@@ -131,8 +118,6 @@ public enum QuickActionField: String, Codable, CaseIterable, Hashable, Sendable 
         case .due: "The day and time, as I said it"
         case .duration: "How long it runs, as I said it"
         case .label: "What the timer is for"
-        case .project: "The project I named"
-        case .idea: "What the agent should do, in my words"
         case .input: "Text to hand to the shortcut, in my words. Leave it out when I only ask for the shortcut."
         }
     }
@@ -172,26 +157,28 @@ public struct QuickAction: Codable, Equatable, Hashable, Sendable, Identifiable 
     }
 }
 
-/// A project a T3 thread can start in. Its webhook address is a secret and lives in the Keychain.
-public struct T3Project: Codable, Equatable, Hashable, Sendable, Identifiable {
-    public var id: String
-    public var name: String
-
-    public init(id: String = UUID().uuidString, name: String) {
-        self.id = id
-        self.name = name
-    }
-}
-
 public struct QuickActionSettings: Codable, Equatable, Sendable {
     public var isEnabled: Bool
     public var actions: [QuickAction]
-    public var projects: [T3Project]
 
-    public init(isEnabled: Bool = true, actions: [QuickAction] = Self.defaultActions, projects: [T3Project] = []) {
+    public init(isEnabled: Bool = true, actions: [QuickAction] = Self.defaultActions) {
         self.isEnabled = isEnabled
         self.actions = actions
-        self.projects = projects
+    }
+
+    private enum CodingKeys: CodingKey {
+        case isEnabled, actions
+    }
+
+    /// Skips actions this version does not know, so one of them cannot take the user’s shortcuts down with it.
+    public init(from decoder: any Decoder) throws {
+        struct Entry: Decodable {
+            let action: QuickAction?
+            init(from decoder: any Decoder) throws { action = try? QuickAction(from: decoder) }
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        isEnabled = try container.decode(Bool.self, forKey: .isEnabled)
+        actions = try container.decode([Entry].self, forKey: .actions).compactMap(\.action)
     }
 
     public static let defaultActions: [QuickAction] = QuickActionKind.builtIn.map(QuickAction.builtIn)
@@ -220,10 +207,8 @@ public struct QuickActionSettings: Codable, Equatable, Sendable {
         for index in actions.indices where actions[index].kind == kind { actions[index].isEnabled = isEnabled }
     }
 
-    /// T3 waits for a linked project, since it could not run without one.
     public var runnableActions: [QuickAction] {
-        guard isEnabled else { return [] }
-        return actions.filter { $0.isEnabled && ($0.kind != .t3Thread || !projects.isEmpty) }
+        isEnabled ? actions.filter(\.isEnabled) : []
     }
 
     public mutating func upsert(_ action: QuickAction) {
@@ -233,32 +218,12 @@ public struct QuickActionSettings: Codable, Equatable, Sendable {
             actions.append(action)
         }
     }
-
-    /// Adds the project, reusing the entry of the same name so relinking replaces its address.
-    @discardableResult
-    public mutating func linkProject(named name: String) -> T3Project {
-        let project: T3Project
-        if let existing = projects.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-            project = existing
-        } else {
-            project = T3Project(name: name)
-            projects.append(project)
-        }
-        setEnabled(true, for: .t3Thread)
-        return project
-    }
-
-    public mutating func removeProject(id: String) {
-        projects.removeAll { $0.id == id }
-    }
 }
 
 public enum QuickActionStore {
     public enum Key {
         public static let settings = "quickActions.settings"
-        static let lastProjectID = "quickActions.lastProjectID"
         static let pendingRun = "quickActions.pendingRun"
-        static let outbox = "quickActions.outbox"
     }
 
     public static func load(from defaults: UserDefaults?) -> QuickActionSettings {
@@ -272,13 +237,5 @@ public enum QuickActionStore {
     public static func save(_ settings: QuickActionSettings, to defaults: UserDefaults?) {
         guard let defaults, let data = try? JSONEncoder().encode(settings) else { return }
         defaults.set(data, forKey: Key.settings)
-    }
-
-    public static func lastProjectID(from defaults: UserDefaults?) -> String? {
-        defaults?.string(forKey: Key.lastProjectID)
-    }
-
-    public static func setLastProjectID(_ id: String, in defaults: UserDefaults?) {
-        defaults?.set(id, forKey: Key.lastProjectID)
     }
 }

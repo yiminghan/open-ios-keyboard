@@ -13,7 +13,7 @@ public struct QuickActionFlow: Equatable, Sendable {
         case compose(QuickActionField?)
         case interpreting
         case confirm
-        /// Picking a person, project, time or length for the draft.
+        /// Picking a person, time or length for the draft.
         case choose(QuickActionField)
         case running
         case result(Outcome)
@@ -115,8 +115,8 @@ public struct QuickActionFlow: Equatable, Sendable {
     public mutating func edit(_ field: QuickActionField) {
         guard phase == .confirm, let draft, draft.action.kind.fields.contains(field) else { return }
         switch field {
-        case .due, .duration, .project: phase = .choose(field)
-        case .person, .message, .title, .label, .idea, .input: phase = .compose(field)
+        case .due, .duration: phase = .choose(field)
+        case .person, .message, .title, .label, .input: phase = .compose(field)
         }
     }
 
@@ -172,6 +172,4 @@ public struct QuickActionFlow: Equatable, Sendable {
 public enum QuickActionUndo: Codable, Equatable, Sendable {
     case reminder(id: String)
     case timer(id: UUID)
-    /// Still waiting to be sent.
-    case queuedThread(id: String)
 }
