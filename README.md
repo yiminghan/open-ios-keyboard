@@ -103,6 +103,8 @@ The settings in the host app are shared with the extension through an App Group
   app's Sticker Studio
 - Portrait, landscape, and wide-screen one-handed positioning (left or right
   docking)
+- Quick Actions: tap the bolt and say or type "remind me to call the dentist
+  tomorrow at nine". See [Quick Actions](#quick-actions).
 - Liquid Glass styling and Look & Sound: preview switch sounds, set volume, or
   turn on mechanical keycaps
 
@@ -114,10 +116,48 @@ the next word, and a way to see more than one row of candidates at once.
 Debug builds show "open ios keyboard" in the bar above the keys whenever there
 is nothing to suggest, so a development build is easy to tell apart.
 
+## Quick Actions
+
+The bolt at the left of the bar above the keys turns what you say, or type
+after tapping Type Instead, into an action. Every action shows a card to check
+first, and nothing you say or type there reaches the app you are in. The
+built-in actions are only switched on or off, under Quick Actions in the app.
+
+| Action | Where it runs |
+| --- | --- |
+| Text Someone | Finds the person in Contacts on the iPhone, then opens OpenKeyboard with the message ready. You tap Send. |
+| Reminder | In the keyboard, with Undo. The first one opens OpenKeyboard to ask for access. |
+| Timer | Opens OpenKeyboard to start it, because AlarmKit does not work in extensions. The countdown shows in the app, in the Dynamic Island and on the Lock Screen, with pause and cancel. iOS does not let other apps add timers to the Clock app. |
+| Your shortcuts | Opens the Shortcuts app to run it, with any extra words as its input. |
+
+It needs Allow Full Access. Working out the action uses OpenAI when voice
+dictation is set to Cloud and has a key, otherwise Apple's on-device model, and
+simple rules when neither is available. The model only copies words out of the
+command: dates, times and contacts are always worked out on the iPhone, and the
+contact list is never sent.
+
+### Adding your own
+
+Make the shortcut in Apple's Shortcuts app first. Then add it under Quick
+Actions > Add from Shortcuts by its exact name, since iOS does not let apps list
+your shortcuts. Say its name to run it, such as "run Log Water 500 ml".
+
+A shortcut can also start a [T3 Code](https://t3.codes) thread:
+
+1. In T3 Code, add a scheduled task with a webhook trigger to the project. Put
+   `{{body.idea}}` in its prompt and copy the webhook address.
+2. In Shortcuts, make a shortcut with Get Contents of URL and paste the address.
+   Set Method to POST and Request Body to JSON, then add a text field named
+   `idea` set to Shortcut Input. Name it, for example, New Idea.
+3. Add it to the keyboard, then say "run New Idea" and your idea. iOS asks for
+   permission the first time.
+
+Keep the address private: anyone who has it can start threads on your computer.
+
 ## Build and run
 
 Open `OpenKeyboard.xcodeproj` in Xcode 16 or later and run the `OpenKeyboard`
-scheme. To run on a device, set your team under Signing & Capabilities for both
+scheme. To run on a device, set your team under Signing & Capabilities for all three
 targets and change the `org.openkeyboard` bundle identifiers and matching
 `group.org.openkeyboard.OpenKeyboard` App Group identifier to your own.
 

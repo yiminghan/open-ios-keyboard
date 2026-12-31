@@ -43,6 +43,7 @@ struct DictationSettingsView: View {
         }
         .onChange(of: openAIKey) {
             DictationKeychain.save(openAIKey, for: .openAIAPIKey)
+            QuickActionKeychain.openAIKey = DictationKeychain.load(.openAIAPIKey)
         }
     }
 

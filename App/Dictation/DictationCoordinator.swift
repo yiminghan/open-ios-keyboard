@@ -28,6 +28,8 @@ final class DictationCoordinator {
 
     private var currentSessionID = ""
     private var currentKeyboardLanguageID: String?
+    /// Whether the words are text to type or a Quick Action to run.
+    private(set) var purpose: DictationPurpose = .dictation
     private var lastProcessedCommandID: String?
     private var warmTimer: Task<Void, Never>?
     private var levelPublishCounter = 0
@@ -82,7 +84,7 @@ final class DictationCoordinator {
         guard parsed.isDictation else { return }
         isDeepLinkOverlayPresented = true
         Task {
-            await startDictation(keyboardLanguageID: parsed.languageID)
+            await startDictation(keyboardLanguageID: parsed.languageID, purpose: parsed.purpose)
         }
     }
 
@@ -92,7 +94,7 @@ final class DictationCoordinator {
 
     // MARK: - Dictation Lifecycle
 
-    func startDictation(keyboardLanguageID: String? = nil) async {
+    func startDictation(keyboardLanguageID: String? = nil, purpose: DictationPurpose = .dictation) async {
         if isListeningWithoutAudio {
             await cancelDictation()
         }
@@ -103,6 +105,7 @@ final class DictationCoordinator {
         let settings = currentSettings()
         currentSessionID = UUID().uuidString
         currentKeyboardLanguageID = keyboardLanguageID
+        self.purpose = purpose
         partialTranscript = ""
         rawTranscript = ""
         finalTranscript = ""
@@ -167,6 +170,11 @@ final class DictationCoordinator {
         publishIPCState()
 
         let samples = sampleStore.snapshot()
+        let sessionID = currentSessionID
+        /// Cancelling, or starting over, while the words were being worked out.
+        func wasCancelled() -> Bool {
+            sessionID != currentSessionID || (phase != .transcribing && phase != .cleaningUp)
+        }
 
         do {
             let raw: String
@@ -191,6 +199,8 @@ final class DictationCoordinator {
                 )
             }
 
+            guard !wasCancelled() else { return }
+
             let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedRaw.isEmpty else {
                 phase = .idle
@@ -202,7 +212,8 @@ final class DictationCoordinator {
             rawTranscript = trimmedRaw
             finalTranscript = trimmedRaw
 
-            if settings.smartCleanup {
+            // Polishing rewrites text for reading, which could change what an action is asked to do.
+            if settings.smartCleanup, purpose == .dictation {
                 phase = .cleaningUp
                 publishIPCState()
 
@@ -214,6 +225,7 @@ final class DictationCoordinator {
                     personalVocabulary: vocab,
                     openAIAPIKey: openAIKey
                 )
+                guard !wasCancelled() else { return }
                 finalTranscript = cleanupResult.text
             }
 
@@ -221,6 +233,7 @@ final class DictationCoordinator {
             publishIPCState(newTranscriptID: UUID().uuidString)
             scheduleWarmSessionExpiry()
         } catch {
+            guard !wasCancelled() else { return }
             fail(with: error.localizedDescription)
         }
     }
@@ -515,7 +528,8 @@ final class DictationCoordinator {
             errorMessage: errorMessage,
             updatedAt: now,
             sessionWarmUntil: warmUntil,
-            isHostAppActive: isHostAppActive
+            isHostAppActive: isHostAppActive,
+            purpose: purpose
         )
         DictationIPC.saveState(state, to: sharedDefaults, notify: true)
     }
@@ -550,7 +564,7 @@ final class DictationCoordinator {
         Task {
             switch command.action {
             case .start:
-                await startDictation(keyboardLanguageID: command.keyboardLanguageID)
+                await startDictation(keyboardLanguageID: command.keyboardLanguageID, purpose: command.purpose)
             case .stop:
                 await stopAndTranscribe()
             case .cancel:

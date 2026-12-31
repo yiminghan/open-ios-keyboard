@@ -79,7 +79,20 @@ final class DictationBarView: UIView {
         case processing(status: String)
         case revertCleanup
         case notice(message: String, isError: Bool)
+        /// Not listening yet. Tapping starts.
+        case prompt(message: String, buttonTitle: String?)
+        case actionResult(message: String, isError: Bool, canUndo: Bool)
     }
+
+    /// Red marks dictation, which types. Quick Actions use blue.
+    var accentColor: UIColor = .systemRed {
+        didSet {
+            waveformBars.forEach { $0.backgroundColor = accentColor }
+            applyMode()
+        }
+    }
+
+    var listeningPlaceholder = "Listening…"
 
     var mode: Mode = .hidden {
         didSet {
@@ -92,6 +105,8 @@ final class DictationBarView: UIView {
     var onCancel: (() -> Void)?
     var onUseRaw: (() -> Void)?
     var onDismissBanner: (() -> Void)?
+    var onPrompt: (() -> Void)?
+    var onUndoAction: (() -> Void)?
 
     private static let contentCenterFromBottom: CGFloat = 21.5
     private let pillView = UIView()
@@ -134,17 +149,17 @@ final class DictationBarView: UIView {
 
         statusLabel.font = .systemFont(ofSize: 14, weight: .medium)
         statusLabel.textColor = .label
-        statusLabel.lineBreakMode = .byTruncatingHead
         pillView.addSubview(statusLabel)
 
         secondaryActionButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
         secondaryActionButton.tintColor = .secondaryLabel
+        secondaryActionButton.accessibilityLabel = "Dismiss"
         secondaryActionButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             switch self.mode {
-            case .listening, .processing:
+            case .listening, .processing, .prompt:
                 self.onCancel?()
-            case .revertCleanup, .notice:
+            case .revertCleanup, .notice, .actionResult:
                 self.onDismissBanner?()
             case .hidden:
                 break
@@ -164,6 +179,10 @@ final class DictationBarView: UIView {
                 self.onUseRaw?()
             case .notice:
                 self.onDismissBanner?()
+            case .prompt:
+                self.onPrompt?()
+            case .actionResult:
+                self.onUndoAction?()
             case .processing, .hidden:
                 break
             }
@@ -229,6 +248,8 @@ final class DictationBarView: UIView {
     }
 
     private func applyMode() {
+        // Live words matter most at the end, messages at the start.
+        statusLabel.lineBreakMode = if case .listening = mode { .byTruncatingHead } else { .byTruncatingTail }
         switch mode {
         case .hidden:
             isHidden = true
@@ -243,7 +264,7 @@ final class DictationBarView: UIView {
             updateWaveform(level: audioLevel)
 
             statusLabel.textColor = .label
-            statusLabel.text = partialText.isEmpty ? "Listening…" : partialText
+            statusLabel.text = partialText.isEmpty ? listeningPlaceholder : partialText
 
             secondaryActionButton.isHidden = false
             secondaryActionButton.setImage(
@@ -255,7 +276,7 @@ final class DictationBarView: UIView {
             primaryActionButton.isHidden = false
             primaryActionButton.setTitle("Done", for: .normal)
             primaryActionButton.setTitleColor(.white, for: .normal)
-            primaryActionButton.backgroundColor = .systemRed
+            primaryActionButton.backgroundColor = accentColor
 
         case .processing(let status):
             isHidden = false
@@ -316,6 +337,46 @@ final class DictationBarView: UIView {
             )
             secondaryActionButton.setTitle(nil, for: .normal)
             primaryActionButton.isHidden = true
+
+        case .prompt(let message, let buttonTitle):
+            isHidden = false
+            spinner.stopAnimating()
+            spinner.isHidden = true
+            waveformStack.isHidden = true
+            statusDot.isHidden = false
+            statusDot.backgroundColor = accentColor
+            statusLabel.textColor = .secondaryLabel
+            statusLabel.text = message
+            secondaryActionButton.isHidden = false
+            secondaryActionButton.setImage(
+                UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)),
+                for: .normal
+            )
+            secondaryActionButton.setTitle(nil, for: .normal)
+            primaryActionButton.isHidden = buttonTitle == nil
+            primaryActionButton.setTitle(buttonTitle, for: .normal)
+            primaryActionButton.setTitleColor(.white, for: .normal)
+            primaryActionButton.backgroundColor = accentColor
+
+        case .actionResult(let message, let isError, let canUndo):
+            isHidden = false
+            spinner.stopAnimating()
+            spinner.isHidden = true
+            waveformStack.isHidden = true
+            statusDot.isHidden = false
+            statusDot.backgroundColor = isError ? .systemRed : .systemGreen
+            statusLabel.textColor = isError ? .systemRed : .label
+            statusLabel.text = message
+            secondaryActionButton.isHidden = false
+            secondaryActionButton.setImage(
+                UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)),
+                for: .normal
+            )
+            secondaryActionButton.setTitle(nil, for: .normal)
+            primaryActionButton.isHidden = !canUndo
+            primaryActionButton.setTitle("Undo", for: .normal)
+            primaryActionButton.setTitleColor(.systemBlue, for: .normal)
+            primaryActionButton.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.14)
         }
         setNeedsLayout()
     }

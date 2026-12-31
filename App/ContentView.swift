@@ -28,6 +28,8 @@ struct ContentView: View {
     @AppStorage(DictationSettings.Key.isEnabled, store: sharedDefaults)
     private var dictationEnabled = true
 
+    @State private var quickActions = QuickActionCoordinator.shared
+    @State private var timers = RunningTimers()
     @State private var keyboardEnabled = Self.isKeyboardEnabled
     @State private var text = ""
     @FocusState private var isTesting: Bool
@@ -101,6 +103,8 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !timers.items.isEmpty { RunningTimersSection(timers: timers) }
+
                 if !keyboardEnabled {
                     setupSection
                 } else {
@@ -141,6 +145,11 @@ struct ContentView: View {
                         } label: {
                             Label("Voice Dictation", systemImage: "mic.fill")
                         }
+                    }
+                    NavigationLink {
+                        QuickActionsView()
+                    } label: {
+                        Label("Quick Actions", systemImage: "bolt.fill")
                     }
                     Toggle(isOn: autoCapitalizationBinding) {
                         Label("Auto-Capitalization", systemImage: "textformat")
@@ -185,8 +194,13 @@ struct ContentView: View {
                     }
                 }
             }
+            .animation(.default, value: timers.items.map(\.id))
+            .task { await timers.watch() }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("OpenKeyboard")
+            .navigationDestination(isPresented: $quickActions.isShowingSettings) {
+                QuickActionsView()
+            }
             .onAppear {
                 keyboardEnabled = Self.isKeyboardEnabled
             }
