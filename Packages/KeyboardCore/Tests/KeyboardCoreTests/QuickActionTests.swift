@@ -409,3 +409,33 @@ func timerNameIsReadFromTheCommand(command: String, name: String?) throws {
     DictationIPC.setAbandonedSessionID(nil, in: defaults)
     #expect(DictationIPC.abandonedSessionID(from: defaults) == nil)
 }
+
+@Test(arguments: [
+    // Nothing typed yet, even though next-word predictions are showing.
+    ("", false, true, true),
+    ("First line\n", false, true, true),
+    // Typing with suggestions, both inside a word and between words.
+    ("hel", false, true, false),
+    ("hello ", false, true, false),
+    ("First line\nhel", false, true, false),
+    // Text in the field but nothing to suggest.
+    ("Hello.", false, false, true),
+    // Pinyin is still being composed, so the field itself is empty.
+    ("", true, true, false),
+])
+func quickActionButtonMakesRoomForSuggestionsWhileTyping(
+    contextBefore: String, isComposing: Bool, showsSuggestions: Bool, isVisible: Bool
+) {
+    #expect(QuickActionButtonVisibility.isVisible(
+        isAvailable: true,
+        isComposing: isComposing,
+        showsSuggestions: showsSuggestions,
+        contextBefore: contextBefore
+    ) == isVisible)
+    #expect(!QuickActionButtonVisibility.isVisible(
+        isAvailable: false,
+        isComposing: isComposing,
+        showsSuggestions: showsSuggestions,
+        contextBefore: contextBefore
+    ))
+}
