@@ -1790,6 +1790,13 @@ final class KeyboardViewController: UIInputViewController {
                 hasBarContent: hasBarContent
             )
 
+        let showsQuickActionButton = QuickActionButtonVisibility.isVisible(
+            isAvailable: canShowQuickActions && !showsDictationOverlay,
+            isComposing: state.composition != nil,
+            showsSuggestions: !state.candidates.isEmpty || (showsSuggestionBar && hasSuggestionContent),
+            contextBefore: contextBefore
+        )
+
         if showsDictationOverlay {
             candidateBar.isHidden = true
         }
@@ -1802,7 +1809,7 @@ final class KeyboardViewController: UIInputViewController {
             allowsFullWidthDockButtons: !showsDictationOverlay,
             pastePresentation: pastePresentation,
             showsMicButton: showsMicButton,
-            showsQuickActionButton: canShowQuickActions && !showsDictationOverlay,
+            showsQuickActionButton: showsQuickActionButton,
             animated: animatedOneHanded
         )
         updateKeysHeight(for: state)

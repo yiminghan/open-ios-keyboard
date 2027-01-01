@@ -173,3 +173,20 @@ public enum QuickActionUndo: Codable, Equatable, Sendable {
     case reminder(id: String)
     case timer(id: UUID)
 }
+
+/// Whether the top bar has room for the bolt.
+public enum QuickActionButtonVisibility {
+    /// Suggestions get the whole bar while typing. Next-word predictions also appear on an empty field or a new
+    /// line, before any typing, so those keep the bolt.
+    public static func isVisible(
+        isAvailable: Bool,
+        isComposing: Bool,
+        showsSuggestions: Bool,
+        contextBefore: String
+    ) -> Bool {
+        guard isAvailable, !isComposing else { return false }
+        guard showsSuggestions else { return true }
+        let currentLine = contextBefore.reversed().prefix { !$0.isNewline }
+        return currentLine.allSatisfy(\.isWhitespace)
+    }
+}
